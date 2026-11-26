@@ -1,0 +1,105 @@
+{
+  "design": {
+    "name": "QUICKSTART - a 2x2x2 library",
+    "topology": "linear",
+    "description": "Two promoters, two coding sequences and two terminators: eight constructs from six parts. 30 bases of homology per junction, and WHERE each junction splits is searched rather than fixed -- order=exhaustive + accept=argmin scores every split and keeps the cheapest feasible one. 30 bases and a 58 C target are what leave room for a part folded into the primer tails: the same library at 35 bases and 60 C designs just as well on its own, but folding a 24 bp spacer into it then needs an 88 nt primer. For the A/B comparison of a fixed overhang against a searched one, see tests/files_for_testing/combinatorial_spec_{fixed,optimized}_overhang.json."
+  },
+  "positions": [
+    {
+      "id": "promoter",
+      "name": "Promoter",
+      "parts": [
+        {
+          "id": "pMLS1",
+          "source": {
+            "type": "file",
+            "format": "fasta",
+            "path": "tests/files_for_testing/promoter_test_data.fasta",
+            "record_id": "MLS1"
+          }
+        },
+        {
+          "id": "pURA1",
+          "source": {
+            "type": "file",
+            "format": "fasta",
+            "path": "tests/files_for_testing/promoter_test_data.fasta",
+            "record_id": "URA1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cds",
+      "name": "CDS",
+      "parts": [
+        {
+          "id": "AKF02530",
+          "source": {
+            "type": "file",
+            "format": "fasta",
+            "path": "tests/files_for_testing/CDS_test_data.fasta",
+            "record_id": "AKF02530"
+          }
+        },
+        {
+          "id": "AAA17732",
+          "source": {
+            "type": "file",
+            "format": "fasta",
+            "path": "tests/files_for_testing/CDS_test_data.fasta",
+            "record_id": "AAA17732"
+          }
+        }
+      ]
+    },
+    {
+      "id": "terminator",
+      "name": "Terminator",
+      "parts": [
+        {
+          "id": "tADH1",
+          "source": {
+            "type": "file",
+            "format": "fasta",
+            "path": "tests/files_for_testing/terminator_test_data.fasta",
+            "record_id": "ADH1"
+          }
+        },
+        {
+          "id": "tCYC1",
+          "source": {
+            "type": "file",
+            "format": "fasta",
+            "path": "tests/files_for_testing/terminator_test_data.fasta",
+            "record_id": "CYC1"
+          }
+        }
+      ]
+    }
+  ],
+  "primer_design": {
+    "target_tm": 58,
+    "footprint_len_min": 16,
+    "junction": {
+      "homology_length": 30,
+      "tune_overhangs": true,
+      "split_search": {
+        "order": "exhaustive",
+        "accept": "argmin"
+      }
+    }
+  },
+  "constraints": {
+    "footprint_tm_window": {
+      "min": 52.0,
+      "max": 72.0
+    },
+    "gc_fraction_min": 0.15,
+    "three_prime_dimer_dg_min": -9.0
+  },
+  "objective": {
+    "price_per_base": 1.8,
+    "currency": "DKK"
+  }
+}

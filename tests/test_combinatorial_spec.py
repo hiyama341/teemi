@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 SPEC_FILES = sorted(
     (REPO / "tests" / "files_for_testing").glob("combinatorial_spec_*overhang.json")
 )
+QUICKSTART_SPEC = REPO / "colab_notebooks" / "combinatorial_quickstart_spec.json"
 
 
 def minimal(**overrides) -> dict:
@@ -48,6 +49,27 @@ def test_notebook_specs_load(path):
     assert spec.n_variants == 8
     assert spec.primer_design.junction.homology_length == 35
     assert spec.objective.currency == "DKK"
+
+
+def test_the_shipped_quickstart_spec_still_loads():
+    """``colab_notebooks/combinatorial_quickstart.ipynb`` reads this file.
+
+    The notebook ships with its outputs stored, so nothing re-runs it, and the
+    one example a reader is most likely to open first is the one with no test
+    behind it.  This is that test: it does not re-plan the library, only check
+    that the spec the notebook reads is still a spec, and that the numbers its
+    last section turns on are still the numbers in the file.
+    """
+    spec = load_spec(json.loads(QUICKSTART_SPEC.read_text()))
+    assert spec.n_variants == 8
+    assert spec.objective.currency == "DKK"
+    # 30 bases of homology and a 58 C target are what leave the notebook a fold
+    # to demonstrate.  The same library at 35 and 60 designs just as well on its
+    # own and then needs an 88 nt primer to fold a 24 bp spacer into it, so these
+    # two are load-bearing for the example rather than arbitrary.
+    assert spec.primer_design.junction.homology_length == 30
+    assert spec.primer_design.target_tm == 58
+    assert spec.in_tail_limit() == 58
 
 
 def test_defaults_are_the_documented_ones():

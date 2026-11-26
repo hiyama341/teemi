@@ -1,11 +1,28 @@
 Colab Notebooks
 ===============
 
-These notebooks capture the larger, end-to-end strictosidine case study workflows used with
+Each notebook links to both Google Colab and the GitHub source file.
+
+Start here
+----------
+
+One small library, planned end to end: the quickstart runs in a couple of minutes, needs no
+network, and is the shortest path to seeing what ``teemi.design.combinatorial`` produces.
+
+.. list-table::
+   :widths: 60 40
+   :header-rows: 1
+
+   * - Focus
+     - Links
+   * - Plan a 2x2x2 library from a JSON spec: primers shared across constructs, the junction
+       split searched rather than fixed, the assembly simulated, annotated GenBank written, and
+       a short element folded into the primer tails instead of amplified.
+     - `Open in Colab <https://colab.research.google.com/github/hiyama341/teemi/blob/main/colab_notebooks/combinatorial_quickstart.ipynb>`__ | `GitHub <https://github.com/hiyama341/teemi/blob/main/colab_notebooks/combinatorial_quickstart.ipynb>`__
+
+The notebooks below capture the larger, end-to-end strictosidine case study workflows used with
 ``teemi``. They are the best starting point if you want to run the published DBTL examples in
 Google Colab with as little setup as possible.
-
-Each notebook links to both Google Colab and the GitHub source file.
 
 Strictosidine Case: First DBTL Cycle
 ------------------------------------

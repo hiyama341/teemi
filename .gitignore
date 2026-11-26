@@ -74,3 +74,6 @@ docs/api/generated/
 
 # Local virtual environments
 .venv/
+
+# The quickstart writes its GenBank files and assembly figures here.
+/colab_notebooks/quickstart_out/
