@@ -30,13 +30,11 @@
         "type": "library",
         "part_id": "PRO_ANID_TEF1"
       },
-      "no_tail_rev": true,
-      "notes": "No tail on the reverse primer, so all homology at the promoter|CDS seam is carried by each CDS forward primer. One promoter primer pair serves the whole library."
+      "no_tail_rev": true
     },
     {
       "id": "gene",
       "type": "cds",
-      "notes": "Four real coding sequences, inline as FASTA. They are the library's own fluorescent proteins and marker rather than biosynthetic genes -- FLOW carries no cds parts, so this slot is always the user's own, and these stand in as real DNA of the right size and composition.",
       "variants": [
         {
           "id": "gene-1",
@@ -84,8 +82,7 @@
         "type": "library",
         "part_id": "TER_ANID_TEF1"
       },
-      "no_tail_fwd": true,
-      "notes": "No tail on the forward primer, so all homology at the CDS|terminator seam is carried by each CDS reverse primer. One terminator primer pair serves the whole library."
+      "no_tail_fwd": true
     },
     {
       "id": "flank-down",

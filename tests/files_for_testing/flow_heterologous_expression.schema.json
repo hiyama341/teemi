@@ -260,7 +260,7 @@
         "id",
         "type"
       ],
-      "description": "One position on the DNA. Slot-level facts (the flags, the notes) live here; content-level facts live on the source or on each variant, so three alternatives at one position cannot disagree about which strand the position sits on.",
+      "description": "One position on the DNA. Slot-level facts (the flags) live here; content-level facts live on the source or on each variant, so three alternatives at one position cannot disagree about which strand the position sits on.",
       "properties": {
         "id": {
           "type": "string",
@@ -273,9 +273,6 @@
         "name": {
           "type": "string",
           "description": "Display only, copied from the library so an old design still reads correctly if an entry moves. The backend resolves from the source, never from this."
-        },
-        "notes": {
-          "type": "string"
         },
         "source": {
           "$ref": "#/$defs/source"
@@ -337,9 +334,6 @@
           "$ref": "#/$defs/oligo_part_type"
         },
         "name": {
-          "type": "string"
-        },
-        "notes": {
           "type": "string"
         },
         "source": {

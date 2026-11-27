@@ -29,7 +29,6 @@
       "id": "pos3",
       "type": "cds",
       "name": "my biosynthetic gene",
-      "notes": "uploaded from the bench GenBank",
       "source": { "type": "inline", "sequence": "LOCUS       myGene\nORIGIN\n        1 atgagcaaag gtgaagaatt g\n//\n", "format": "genbank" },
       "drop_start": true
     },

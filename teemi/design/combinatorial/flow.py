@@ -159,7 +159,6 @@ class ConstructPart(_Frozen):
         "ribozyme",
     ]
     name: Optional[str] = None
-    notes: Optional[str] = None
     source: Optional[Source] = None
     variants: Optional[Tuple[Variant, ...]] = Field(default=None, min_length=1)
     reverse: bool = False
@@ -195,7 +194,6 @@ class OligoPart(_Frozen):
     id: NonEmpty
     type: Literal["crRNA_oligo", "repair_oligo", "ddpcr_probe"]
     name: Optional[str] = None
-    notes: Optional[str] = None
     source: Optional[Source] = None
 
 
