@@ -28,7 +28,8 @@
     "method": {
       "enum": [
         "he-invivo-plasmid",
-        "he-genomic-integration"
+        "he-genomic-integration",
+        "he-roci"
       ],
       "description": "Task-namespaced, as workflow.ts mints them. Keys are namespaced so a stored choice can never resolve against another task's method."
     },
@@ -108,6 +109,25 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "method": {
+            "const": "he-roci"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      },
+      "then": {
+        "properties": {
+          "topology": {
+            "const": "circular"
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -159,6 +179,7 @@
         "replicator",
         "fluorescent_protein",
         "platform_flank",
+        "plasmid_backbone",
         "promoter",
         "kozak_like",
         "signal_peptide",
@@ -172,7 +193,7 @@
         "trna",
         "ribozyme"
       ],
-      "description": "A PartTypeDef key, matching the part_type column in data/external/*.csv. The full construct vocabulary, not the method's subset, for the reason given at the top of this file.\n\nBy layer: core = selection_marker, fluorescent_protein, promoter, kozak_like, signal_peptide, cds, linker_peptide, nls_tag, terminator. replicon = replicator. locus = platform_flank. guide = protospacer, sgRNA_scaffold, crRNA_direct_repeat, trna, ribozyme.\n\nhe-invivo-plasmid calls for core + replicon; he-genomic-integration calls for core + locus."
+      "description": "A PartTypeDef key, matching the part_type column in data/external/*.csv. The full construct vocabulary, not the method's subset, for the reason given at the top of this file.\n\nBy layer: core = selection_marker, fluorescent_protein, promoter, kozak_like, signal_peptide, cds, linker_peptide, nls_tag, terminator. replicon = replicator. locus = platform_flank, plasmid_backbone. guide = protospacer, sgRNA_scaffold, crRNA_direct_repeat, trna, ribozyme.\n\nhe-invivo-plasmid calls for core + replicon; he-genomic-integration calls for core + locus; he-roci calls for a plasmid_backbone and the gene, and nothing else: the promoter, terminator and landing-site flanks are already inside the arm."
     },
     "oligo_part_type": {
       "enum": [

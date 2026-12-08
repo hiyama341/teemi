@@ -40,6 +40,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "files_for_testing"
 SCHEMA = FIXTURES / "flow_heterologous_expression.schema.json"
 PLASMID = FIXTURES / "flow_example_invivo_plasmid.json"
 INTEGRATION = FIXTURES / "flow_example_genomic_integration.json"
+ROCI = FIXTURES / "flow_example_roci.json"
 PARTS = FIXTURES / "flow_parts_used.json"
 
 
@@ -61,9 +62,9 @@ def library() -> dict:
 def _first_library_source(raw: dict) -> dict:
     """The first ``library`` source in the document, wherever it sits.
 
-    The two documents differ in shape -- the plasmid's first position carries
-    ``variants`` and the integration's carries ``source`` -- so a mutation that
-    wants a library source has to go looking for one.
+    The documents differ in shape -- the plasmid's first position carries
+    ``variants`` while the integration's and RoCi's carry ``source`` -- so a
+    mutation that wants a library source has to go looking for one.
     """
     for slot in raw["construct"]:
         if isinstance(slot.get("source"), dict):
@@ -145,7 +146,9 @@ def accepted_by_schema(raw: dict) -> bool:
     return not list(validator.iter_errors(raw))
 
 
-@pytest.mark.parametrize("path", [PLASMID, INTEGRATION], ids=["plasmid", "integration"])
+@pytest.mark.parametrize(
+    "path", [PLASMID, INTEGRATION, ROCI], ids=["plasmid", "integration", "roci"]
+)
 @pytest.mark.parametrize("label,mutate", CASES, ids=[c[0] for c in CASES])
 def test_the_mirror_and_the_schema_agree(path, label, mutate):
     """Neither may accept what the other rejects."""
@@ -158,9 +161,13 @@ def test_the_mirror_and_the_schema_agree(path, label, mutate):
     )
 
 
-def test_both_real_documents_parse():
+def test_every_real_document_parses():
     """The point of the whole exercise: FLOW's own files, unmodified."""
-    for path, positions, oligos in ((PLASMID, 6, 1), (INTEGRATION, 8, 0)):
+    for path, positions, oligos in (
+        (PLASMID, 6, 1),
+        (INTEGRATION, 8, 0),
+        (ROCI, 2, 0),
+    ):
         doc = FlowDocument.model_validate(document(path))
         assert len(doc.positions) == positions
         assert len(doc.oligos) == oligos
@@ -331,6 +338,45 @@ def test_plan_flow_designs_a_real_document(library):
 
     json.dumps(result.to_dict())
     assert result.designs and len(result.designs[0].construct) == variant.length_bp
+
+
+# --------------------------------------------------------------------------- #
+# Multi-copy integration: a whole backbone and a gene, closing on itself
+# --------------------------------------------------------------------------- #
+
+
+def test_roci_is_two_pcrs_and_a_closed_circle(library):
+    """The route the method exists for, end to end.
+
+    A RoCi document is two positions -- a preformed circle with its reporter
+    cut out, and the gene that goes where the reporter was -- so it is the
+    smallest design that has to close on itself.  The topology is what makes it
+    work: on a linear design the first fragment's forward primer and the last
+    one's reverse primer carry no tail, which here would leave the arm's outer
+    ends with no homology to anneal to.  Circular tails all four, and the
+    second junction runs the gene back onto the arm.
+    """
+    result, _ = plan_flow(
+        document(ROCI),
+        library=library,
+        fill={"pos2": library["FP_MRFP1"]},
+        offline=True,
+    )
+    assert result.spec.design.topology == "circular"
+    assert len(result.pcrs) == 2
+    assert len(result.primers) == 4
+    assert len(result.junctions) == 2
+
+    arm, gene = "BB_ROCI_PDIV089", "pos2.filled"
+    ends = {(j.upstream_id, j.downstream_id) for j in result.junctions}
+    assert ends == {(arm, gene), (gene, arm)}, (
+        "one junction runs the arm into the gene and the other runs the gene "
+        "back onto the arm, which is the overlap that closes the circle"
+    )
+
+    variant = result.variants[0]
+    assert variant.verification.verdict == "verified"
+    assert variant.length_bp > 7000
 
 
 # --------------------------------------------------------------------------- #

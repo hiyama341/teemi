@@ -78,6 +78,12 @@ TRANSLATED_TYPES = frozenset(
 TOPOLOGY_BY_METHOD = {
     "he-invivo-plasmid": "circular",
     "he-genomic-integration": "linear",
+    # Multi-copy integration.  The substrate is a circular gene-targeting
+    # construct, so the topology is not a drawing here: a linear design leaves
+    # the first fragment's forward primer and the last one's reverse primer
+    # untailed, which on a two-block RoCi document would leave the plasmid backbone's
+    # outer ends with no homology and nothing to close on.
+    "he-roci": "circular",
 }
 
 PartId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_]+$")]
@@ -145,6 +151,7 @@ class ConstructPart(_Frozen):
         "replicator",
         "fluorescent_protein",
         "platform_flank",
+        "plasmid_backbone",
         "promoter",
         "kozak_like",
         "signal_peptide",
@@ -220,7 +227,11 @@ class FlowDocument(_Frozen):
 
     flow_schema_version: Literal["1.0"]
     task: Literal["heterologous-expression"]
-    method: Literal["he-invivo-plasmid", "he-genomic-integration"]
+    method: Literal[
+        "he-invivo-plasmid",
+        "he-genomic-integration",
+        "he-roci",
+    ]
     organism: Organism
     #: The wire name is ``construct``; the attribute is ``positions`` because
     #: ``construct`` shadows a pydantic ``BaseModel`` member.  Both names
@@ -235,7 +246,7 @@ class FlowDocument(_Frozen):
 
     @model_validator(mode="after")
     def _topology_matches_method(self) -> "FlowDocument":
-        """The schema's two ``allOf`` branches: the method pins the topology."""
+        """The schema's ``allOf`` branches: the method pins the topology."""
         expected = TOPOLOGY_BY_METHOD[self.method]
         if self.topology is not None and self.topology != expected:
             raise ValueError(

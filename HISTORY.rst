@@ -4,6 +4,30 @@ History
 Unreleased
 ~~~~~~~~~~
 
+- Accept FLOW's multi-copy integration method. ``FlowDocument.method`` takes
+  ``he-roci`` alongside the two it already took, ``ConstructPart.type`` takes
+  ``plasmid_backbone``, and ``TOPOLOGY_BY_METHOD`` pins ``he-roci`` to ``circular``.
+  The accepted input set grows and nothing already accepted changes meaning, so
+  this is a minor release; a document that was valid before is still valid, and
+  one a caller could not send before now designs.
+- The topology entry is not cosmetic and is the reason the other two are not
+  enough on their own. A RoCi document is two positions -- a preformed circle
+  with its reporter cut out, and the gene that goes where the reporter was --
+  and on a linear design the first fragment's forward primer and the last
+  fragment's reverse primer carry no tail, which here leaves the plasmid backbone's
+  outer ends with no homology to anneal to and nothing to close on. Circular
+  tails all four primers and sends the plan through
+  ``Assembly.assemble_circular()``, which with two blocks gives the two
+  overlaps the route needs: the arm into the gene, and the gene back onto the
+  arm. Without the ``TOPOLOGY_BY_METHOD`` entry the two vocabulary changes
+  alone make ``_topology_matches_method`` raise a bare ``KeyError``, which is
+  an unhandled error rather than a refusal.
+- ``tests/files_for_testing/flow_example_roci.json`` is the new document, with
+  the backbone sequence in ``flow_parts_used.json`` copied from FLOW's
+  ``data/external/fungal/plasmid_backbones.csv``. It joins the mirror-against-schema
+  sweep, and ``test_roci_is_two_pcrs_and_a_closed_circle`` designs it: two
+  PCRs, four primers, two junctions and a verified assembly.
+
 1.2.0 (2026-11-19)
 ~~~~~~~~~~~~~~~~~~
 

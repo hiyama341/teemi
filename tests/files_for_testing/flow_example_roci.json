@@ -1,0 +1,37 @@
+{
+  "flow_schema_version": "1.0",
+  "task": "heterologous-expression",
+  "method": "he-roci",
+  "topology": "circular",
+  "organism": {
+    "key": "a-nidulans",
+    "genome": {
+      "accession": "GCF_000011425.1",
+      "assembly_name": "ASM1142v1",
+      "strain": "FGSC A4"
+    }
+  },
+  "construct": [
+    {
+      "id": "pos1",
+      "type": "plasmid_backbone",
+      "name": "RoCi backbone (pDIV089 without its reporter)",
+      "source": {
+        "type": "library",
+        "part_id": "BB_ROCI_PDIV089"
+      }
+    },
+    {
+      "id": "pos2",
+      "type": "cds",
+      "name": ""
+    }
+  ],
+  "assembly": {
+    "homology_bp": 40,
+    "target_tm_c": 65,
+    "primer_conc_um": 0.5,
+    "min_footprint_nt": 15
+  },
+  "design_count": 1
+}
