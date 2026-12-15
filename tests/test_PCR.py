@@ -94,7 +94,12 @@ def test_calculate_elongation_time():
 
     
 
-def test_PCR_program(): 
+def test_PCR_program(monkeypatch): 
+    monkeypatch.setattr(
+        PCR_module,
+        "_post_neb_tm_api",
+        lambda payload: {"success": True, "data": [{"ta": 62, "tm1": 61}]},
+    )
     # intialize an amplicon 
     middle = 'a'*2000
     template = Dseqrecord("tacactcaccgtctatcattatcagcgacgaagcgagcgcgaccgcgagcgcgagcgca"+middle+"caggagcgagacacggcgacgcgagcgagcgagcgatactatcgactgtatcatctgatagcac")
@@ -123,7 +128,13 @@ def test_grouper():
 
 
 
-def test_calculate_required_thermal_cyclers():
+def test_calculate_required_thermal_cyclers(monkeypatch):
+    # NEB's answer for this primer pair since December 2026; it used to be 59
+    monkeypatch.setattr(
+        PCR_module,
+        "_post_neb_tm_api",
+        lambda payload: {"success": True, "data": [{"ta": 59.4, "tm1": 58}]},
+    )
     # amplicon1
     middle = 'c'*100
     template = Dseqrecord("tacactcaccgtctatcattatcagcgacgaagcgagcgcgaccgcgagcgcgagcgca"+middle+"caggagcgagacacggcgacgcgagcgagcgagcgatactatcgactgtatcatctgatagcac")
@@ -157,6 +168,29 @@ def test_calculate_required_thermal_cyclers():
     assert thermal_cyclers.iloc[0]['tas'] == 59
     assert thermal_cyclers.iloc[0]['elong_times'] == 20
     assert thermal_cyclers.iloc[0]['amplicons'] == 'AMPLICON1, AMPLICON2'
+    # only the grouping rounds; the amplicon keeps NEB's own number
+    assert amplicon1.annotations['ta Q5 Hot Start'] == 59.4
+
+
+def test_required_thermal_cyclers_group_on_whole_degrees():
+    amplicons = []
+    for name, ta in [("A", 59), ("B", 59.4), ("C", 62.0)]:
+        amplicon = _make_amplicon(
+            "tacactcaccgtctatcattatctactatcgactgtatcatctgatagcac",
+            "tacactcaccgtctatcattatc",
+            "gtgctatcagatgatacagtcg",
+            name=name,
+        )
+        amplicon.annotations["ta Q5 Hot Start"] = ta
+        amplicon.annotations["elongation_time"] = 20
+        amplicons.append(amplicon)
+
+    thermal_cyclers = calculate_required_thermal_cyclers(
+        amplicons, polymerase="Q5 Hot Start"
+    )
+
+    assert thermal_cyclers["tas"].tolist() == [59, 62]
+    assert thermal_cyclers["amplicons"].tolist() == ["A, B", "C"]
 
 
 def test_pcr_locations():

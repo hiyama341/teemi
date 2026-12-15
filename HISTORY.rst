@@ -4,6 +4,13 @@ History
 Unreleased
 ~~~~~~~~~~
 
+- ``calculate_required_thermal_cyclers`` groups on annealing temperatures
+  rounded to whole degrees. NEB's Tm API now reports Ta to a tenth of a degree,
+  and grouping on that would have put reactions at 59.0 and 59.4 on separate
+  machines. ``primer_ta_neb`` and the PCR program still show NEB's own number.
+- Two PCR tests no longer call the live NEB API, whose change in precision
+  broke the weekly run.
+
 1.2.0 (2026-11-19)
 ~~~~~~~~~~~~~~~~~~
 
