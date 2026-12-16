@@ -71,6 +71,7 @@ from teemi.design.combinatorial.flow import (
     UnhonouredSetting,
     UnknownPart,
     UnplannedTask,
+    checking_primers_for,
     deletion_specs,
     from_flow,
     guides_for,
@@ -156,6 +157,7 @@ __all__ = [
     # specs, and the planned designs. `plan_deletion` is a second entry point
     # rather than a branch of `plan_flow` because one deletion document gives
     # one design per guide, and `plan_flow` promises one result.
+    "checking_primers_for",
     "deletion_specs",
     "guides_for",
     "plan_deletion",

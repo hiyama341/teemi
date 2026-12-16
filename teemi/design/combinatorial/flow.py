@@ -74,6 +74,7 @@ from teemi.design.combinatorial.spec import DesignSpec, load_spec
 __all__ = [
     "Arm",
     "CASSETTE_BY_METHOD",
+    "CheckingPair",
     "CAS_TYPE_BY_NUCLEASE",
     "DeletionPlan",
     "CheckingPrimers",
@@ -89,6 +90,7 @@ __all__ = [
     "TargetGene",
     "UnhonouredSetting",
     "UnplannedTask",
+    "checking_primers_for",
     "deletion_specs",
     "guides_for",
     "plan_deletion",
@@ -617,6 +619,28 @@ class RepairTemplate(NamedTuple):
     arms: Optional[Tuple[Arm, Arm]] = None
 
 
+class CheckingPair(NamedTuple):
+    """One primer pair for reading an edit afterwards, for one gene.
+
+    ``product_bp`` is what the pair amplifies from an unedited genome and
+    ``deleted_product_bp`` what it amplifies once the CDS has gone; the
+    difference between them IS the readout, so both are carried rather than
+    either alone.
+    """
+
+    locus_tag: str
+    forward: str
+    reverse: str
+    forward_name: str
+    reverse_name: str
+    tm_forward: float
+    tm_reverse: float
+    start: int
+    end: int
+    product_bp: int
+    deleted_product_bp: int
+
+
 class DeletionPlan(NamedTuple):
     """One plasmid's worth of a deletion: one guide, its cassette, its repair.
 
@@ -633,6 +657,7 @@ class DeletionPlan(NamedTuple):
     guide: Guide
     spec: DesignSpec
     repair: Optional[RepairTemplate] = None
+    checking: Optional[CheckingPair] = None
     result: Optional[Any] = None
 
 
@@ -1390,6 +1415,7 @@ def deletion_specs(
     genome=None,
     cache_dir=None,
     policy: Optional[Mapping] = None,
+    offline: bool = True,
 ) -> Tuple[Tuple[DeletionPlan, ...], Tuple[str, ...]]:
     """A gene deletion document -> one :class:`DesignSpec` per guide.
 
@@ -1408,12 +1434,18 @@ def deletion_specs(
         document's accession when both need one and neither was given it.
     policy : Mapping, optional
         As :func:`from_flow` takes it: the bounds and weights FLOW never sends.
+    offline : bool
+        Passed to :func:`checking_primers_for`, which is the only part of this
+        that can go to NEB. The cassette's own primers are designed by
+        ``plan``, which takes the same flag separately.
 
     Returns
     -------
     plans : tuple of DeletionPlan
-        One per guide, in gene order then guide order, each with its spec and
-        its gene's repair. ``result`` is empty; :func:`plan_deletion` fills it.
+        One per guide, in gene order then guide order, each with its spec, its
+        gene's repair and its gene's checking pair -- both of which several
+        plans may share, since a gene is deleted once however many guides are
+        aimed at it. ``result`` is empty; :func:`plan_deletion` fills it.
     notes : tuple of str
         Everything :func:`guides_for` and :func:`repairs_for` reported, and
         anything this step added.
@@ -1446,8 +1478,12 @@ def deletion_specs(
 
     guides, notes = guides_for(doc, library=library, genome=genome)
     repairs, repair_notes = repairs_for(doc, genome=genome, cache_dir=cache_dir)
-    notes = tuple(notes) + tuple(repair_notes)
+    checks, check_notes = checking_primers_for(
+        doc, genome=genome, cache_dir=cache_dir, offline=offline
+    )
+    notes = tuple(notes) + tuple(repair_notes) + tuple(check_notes)
     repair_by_tag = {repair.locus_tag: repair for repair in repairs}
+    check_by_tag = {check.locus_tag: check for check in checks}
 
     primer_design = _primer_design_from(doc.assembly, policy)
     plans = []
@@ -1525,6 +1561,7 @@ def deletion_specs(
                 guide=guide,
                 spec=load_spec(raw),
                 repair=repair_by_tag.get(guide.locus_tag),
+                checking=check_by_tag.get(guide.locus_tag),
             )
         )
 
@@ -1557,6 +1594,7 @@ def plan_deletion(
         genome=genome,
         cache_dir=cache_dir,
         policy=policy,
+        offline=plan_kwargs.get("offline", True),
     )
     resolver = SourceResolver()
     return (
@@ -1565,4 +1603,136 @@ def plan_deletion(
             for found in plans
         ),
         notes,
+    )
+
+
+def checking_primers_for(
+    document: Union[FlowDocument, Mapping],
+    *,
+    genome=None,
+    cache_dir=None,
+    offline: bool = True,
+) -> Tuple[Tuple[CheckingPair, ...], Tuple[str, ...]]:
+    """A gene deletion document -> the primer pairs that read the edit.
+
+    "Primers for reading the edit afterwards, which is a separate design from
+    the one that makes it", as the schema puts it -- so this is its own function
+    and its own Tm, and nothing here goes near the cassette.
+
+    ONE PAIR PER GENE, like the repair and unlike the guides: a colony check
+    asks whether the gene is gone, which is one question however many guides
+    were aimed at it.
+
+    Parameters
+    ----------
+    document : FlowDocument or Mapping
+        A gene deletion document. ``target.checking_primers.on`` decides whether
+        anything is designed at all.
+    genome : Dseqrecord, optional
+        Fetched from the document's accession when a gene route needs one and
+        none was given.
+    offline : bool
+        True keeps the Tm local; False reports and designs against NEB's model,
+        which is what streptocad does by default.
+
+    Returns
+    -------
+    pairs : tuple of CheckingPair
+        One per gene, in the document's order.
+    notes : tuple of str
+        Why a pair is missing, and anything that was honoured differently from
+        the way it was asked.
+
+    Notes
+    -----
+    ``flanking_bp`` and ``target_tm_c`` are both optional in the schema, and
+    their defaults here are streptocad's own 500 and 65 rather than anything
+    derived from the assembly settings. FLOW's own card says the same in as many
+    words: the Tm "does NOT match the 60 C in Assembly parameters -- those are
+    the assembly PCRs and these are the colony checks".
+    """
+    from teemi.design.gibson_cloning import checking_primers
+    from teemi.design.combinatorial.tm import local_tm
+    from teemi.build.PCR import primer_tm_neb
+
+    doc = (
+        document
+        if isinstance(document, FlowDocument)
+        else FlowDocument.model_validate(document)
+    )
+    if doc.task != "gene-deletion":
+        raise UnplannedTask(doc.task, doc.method)
+
+    target = doc.target
+    # Absent and off are different states, and the schema allows both: FLOW's
+    # own serialiser always sends the block, so an absent one means the document
+    # was written by something else and never considered the question.
+    if target.checking_primers is None:
+        return (), ("the document carries no checking_primers block, so none "
+                    "were designed",)
+    if not target.checking_primers.on:
+        return (), ("checking primers are off, so none were designed",)
+    if target.route == "diversify":
+        return (), (
+            "route 'diversify' deletes nothing, so there is no length change "
+            "for a checking primer to read",
+        )
+
+    tags = [gene.locus_tag for gene in target.genes]
+    if not tags:
+        return (), ()
+
+    if genome is None:
+        genome = _genome_of(doc, cache_dir)
+
+    def celsius(seq):
+        return local_tm(str(seq)).celsius
+
+    settings = target.checking_primers
+    pairs = checking_primers(
+        genome,
+        tags,
+        flanking_region=settings.flanking_bp if settings.flanking_bp else 500,
+        target_tm=int(settings.target_tm_c if settings.target_tm_c else 65),
+        primer_calc_function=celsius if offline else primer_tm_neb,
+    )
+
+    notes = []
+    by_tag = {pair["name"]: pair for pair in pairs}
+    for tag in tags:
+        if tag not in by_tag:
+            notes.append(
+                f"gene {tag!r} has no CDS in the genome, so it has no checking "
+                "primers; the locus tag may be from another assembly"
+            )
+    for pair in pairs:
+        if pair["clamped"]:
+            notes.append(
+                f"gene {pair['name']!r} sits nearer a contig end than the "
+                f"flank asked for, so its checking product is "
+                f"{pair['product_bp']} bp rather than the full span"
+            )
+
+    return (
+        tuple(
+            CheckingPair(
+                locus_tag=pair["name"],
+                forward=str(pair["forward_primer"].seq),
+                reverse=str(pair["reverse_primer"].seq),
+                forward_name=pair["forward_primer"].name,
+                reverse_name=pair["reverse_primer"].name,
+                tm_forward=pair["tm_forward"],
+                tm_reverse=pair["tm_reverse"],
+                start=pair["start"],
+                end=pair["end"],
+                product_bp=pair["product_bp"],
+                deleted_product_bp=pair["deleted_product_bp"],
+            )
+            # The document's order, not the genome's: the genes come back in
+            # feature order and a reader matching them against the card needs
+            # the order the card has.
+            for tag in tags
+            if (pair := by_tag.get(tag)) is not None
+        ),
+        tuple(notes),
     )

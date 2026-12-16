@@ -33,6 +33,7 @@ from teemi.design.combinatorial.flow import (
     UnhonouredSetting,
     UnknownPart,
     UnplannedTask,
+    checking_primers_for,
     deletion_specs,
     from_flow,
     guides_for,
@@ -1504,3 +1505,222 @@ def test_planning_fills_in_the_result():
 def test_an_expression_document_is_not_a_deletion_to_specify():
     with pytest.raises(UnplannedTask):
         deletion_specs(document(PLASMID), library=CASSETTE_LIBRARY)
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> the primers that read the edit afterwards
+#
+# streptocad's convention, read from `checking_primers` in
+# streptocad/primers/primer_generation.py at the commit FLOW pins for its
+# polymerase list (8d668bc253791e85cae03c3d2953ac158b628722): flanking_region is
+# measured from each CDS boundary outwards and the pair is designed against that
+# whole span. Its defaults are kept, 500 bp and 65 C.
+# --------------------------------------------------------------------------- #
+
+
+def _checking(on=True, **settings) -> dict:
+    return {"on": on, **settings}
+
+
+def test_a_pair_brackets_the_gene_and_both_products_are_reported():
+    """The difference between the two IS the readout, so both are carried."""
+    genome = _repair_genome("T_0001")
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200, target_tm_c=65),
+        ),
+        genome=genome,
+    )
+    assert len(pairs) == 1
+    pair = pairs[0]
+    cds_start, cds_end = len(UPSTREAM), len(UPSTREAM) + len(CDS)
+    assert (pair.start, pair.end) == (cds_start - 200, cds_end + 200)
+    assert pair.product_bp == 400 + len(CDS)
+    assert pair.deleted_product_bp == 400
+    # Which is the whole point: one reaction, two lengths, one gene apart.
+    assert pair.product_bp - pair.deleted_product_bp == len(CDS)
+
+
+def test_the_primers_sit_at_the_two_ends_of_the_span():
+    from Bio.Seq import Seq
+
+    genome = _repair_genome("T_0001")
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=genome,
+    )
+    pair = pairs[0]
+    span = str(genome.seq)[pair.start : pair.end]
+    assert span[: len(pair.forward)] == pair.forward
+    assert str(Seq(span[-len(pair.reverse) :]).reverse_complement()) == pair.reverse
+
+
+def test_the_pair_is_named_the_way_streptocad_names_it():
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert pairs[0].forward_name == "T_0001_fwd_checking_primer"
+    assert pairs[0].reverse_name == "T_0001_rev_checking_primer"
+
+
+def test_one_pair_per_gene_however_many_guides():
+    """A colony check asks whether the gene is gone, which is one question."""
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(pairs) == 1
+
+
+def test_the_genes_come_back_in_the_documents_order():
+    """The genome hands them over in feature order; a reader matching them
+    against the card needs the order the card has."""
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[
+                {"locus_tag": "T_0002", "sgrna_count": 1},
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+            ],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001", "T_0002"),
+    )
+    assert [p.locus_tag for p in pairs] == ["T_0002", "T_0001"]
+
+
+@pytest.mark.parametrize(
+    "checking,says",
+    [
+        (_checking(on=False), "off"),
+        (None, "no checking_primers block"),
+    ],
+)
+def test_off_and_absent_are_told_apart(checking, says):
+    """The schema allows both and FLOW's serialiser always sends the block, so
+    an absent one means the document never considered the question."""
+    target = {
+        "genes": [{"locus_tag": "T_0001", "sgrna_count": 1}],
+        "repair": {"kind": "none"},
+    }
+    if checking is not None:
+        target["checking_primers"] = checking
+    pairs, notes = checking_primers_for(
+        _invivo(**target), genome=_repair_genome("T_0001")
+    )
+    assert pairs == ()
+    assert any(says in note for note in notes)
+
+
+def test_the_diversify_route_has_no_length_change_to_read():
+    pairs, notes = checking_primers_for(
+        _invivo(
+            route="diversify",
+            site_ids=["PS_SITE_1"],
+            genes=[],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        )
+    )
+    assert pairs == ()
+    assert any("deletes nothing" in note for note in notes)
+
+
+def test_a_gene_the_genome_lacks_is_named_and_the_others_still_come_back():
+    pairs, notes = checking_primers_for(
+        _invivo(
+            genes=[
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+                {"locus_tag": "T_0404", "sgrna_count": 1},
+            ],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert [p.locus_tag for p in pairs] == ["T_0001"]
+    assert any("T_0404" in note for note in notes)
+
+
+def test_a_gene_near_a_contig_end_is_clamped_and_said_so():
+    """A negative index reads from the far end of the genome, so the flank is
+    cut short rather than wrapped -- and the shortened product is reported,
+    because that is the length the gel will show."""
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from pydna.dseqrecord import Dseqrecord
+
+    # The CDS starts 60 bp in, so a 200 bp flank cannot fit upstream.
+    genome = Dseqrecord(UPSTREAM[:60] + CDS + DOWNSTREAM)
+    genome.features = [
+        SeqFeature(
+            FeatureLocation(60, 60 + len(CDS), strand=1),
+            type="CDS",
+            qualifiers={"locus_tag": ["T_0001"]},
+        )
+    ]
+    pairs, notes = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=genome,
+    )
+    assert pairs[0].start == 0
+    assert pairs[0].product_bp == 60 + len(CDS) + 200
+    assert any("nearer a contig end" in note for note in notes)
+
+
+def test_streptocads_defaults_are_what_an_unspecified_pair_gets():
+    """500 bp and 65 C, neither derived from the assembly settings: those are
+    the assembly PCRs and these are the colony checks."""
+    genome = _repair_genome("T_0001")
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(),
+        ),
+        genome=genome,
+    )
+    cds_start = len(UPSTREAM)
+    # 500 is longer than the flank this fixture has, so the span clamps to it;
+    # what the default governs is that it tried for 500 and not for 200.
+    assert pairs[0].start == max(0, cds_start - 500)
+    assert pairs[0].tm_forward > 60
+
+
+def test_the_checking_pair_rides_on_every_design_for_that_gene():
+    plans, _ = deletion_specs(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(plans) == 2
+    assert all(p.checking is not None for p in plans)
+    # One gene, one check: the two designs point at the same pair.
+    assert len({id(p.checking) for p in plans}) == 1
+
+
+def test_an_expression_document_has_no_edit_to_check():
+    with pytest.raises(UnplannedTask):
+        checking_primers_for(document(PLASMID))
