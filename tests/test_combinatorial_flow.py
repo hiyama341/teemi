@@ -20,6 +20,7 @@ import copy
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
@@ -36,6 +37,7 @@ from teemi.design.combinatorial.flow import (
     checking_primers_for,
     deletion_specs,
     from_flow,
+    guide_dataframe,
     guides_for,
     plan_deletion,
     plan_flow,
@@ -1484,6 +1486,52 @@ def test_the_diversify_route_still_needs_a_cassette_for_its_site():
     assert len(plans) == 1
     assert plans[0].guide.source == "PS_SITE_1"
     assert plans[0].repair is None
+
+
+def test_the_guide_sheet_has_one_row_per_selected_guide():
+    plans, _ = deletion_specs(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+            repair={"kind": "none"},
+        ),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    frame = guide_dataframe(plans)
+    assert len(frame) == len(plans) == 2
+    # Numbered WITHIN the gene, which is what tells the two plasmids apart.
+    assert list(frame["n"]) == [1, 2]
+    assert set(frame["locus_tag"]) == {"T_0001"}
+    assert all(len(spacer) == 20 for spacer in frame["spacer"])
+    # GC arrives as a fraction and is read as a percentage.
+    assert all(0 <= value <= 100 for value in frame["GC (%)"])
+
+
+def test_a_library_guide_leaves_the_scored_columns_empty():
+    """A published spacer was never scored against this genome, so a 0 under
+    off_targets would be a claim nobody made."""
+    plans, _ = deletion_specs(
+        _invivo(route="diversify", site_ids=["PS_SITE_1"], genes=[],
+                repair={"kind": "none"}),
+        library={**CASSETTE_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    row = guide_dataframe(plans).iloc[0]
+    assert row["source"] == "PS_SITE_1"
+    for column in ("PAM", "strand", "location_bp", "off_targets"):
+        assert pd.isna(row[column]), column
+    # What a part id and its DNA CAN say is still said.
+    assert row["spacer"] == "ACGTACGTACGTACGTACGT"
+    assert row["GC (%)"] == 50.0
+
+
+def test_the_guide_sheet_says_nothing_about_feasibility_until_it_is_planned():
+    made = _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+                   repair={"kind": "none"})
+    genome = _repair_genome("T_0001")
+    specs, _ = deletion_specs(made, library=CASSETTE_LIBRARY, genome=genome)
+    assert guide_dataframe(specs)["feasible"].isna().all()
+    plans, _ = plan_deletion(made, library=CASSETTE_LIBRARY, genome=genome, offline=True)
+    assert list(guide_dataframe(plans)["feasible"]) == [True]
 
 
 def test_planning_fills_in_the_result():

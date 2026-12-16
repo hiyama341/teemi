@@ -63,10 +63,12 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
 
+import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from teemi.design.combinatorial.spec import DesignSpec, load_spec
@@ -79,7 +81,6 @@ __all__ = [
     "DeletionPlan",
     "CheckingPrimers",
     "Guide",
-    "RepairTemplate",
     "FlowDocument",
     "GuideFilter",
     "GuideWindow",
@@ -92,6 +93,7 @@ __all__ = [
     "UnplannedTask",
     "checking_primers_for",
     "deletion_specs",
+    "guide_dataframe",
     "guides_for",
     "plan_deletion",
     "repairs_for",
@@ -1568,6 +1570,61 @@ def deletion_specs(
     if not plans:
         notes = notes + ("no guide survived, so there is nothing to design",)
     return tuple(plans), notes
+
+
+def guide_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
+    """One row per SELECTED guide: the spacers a deletion is to be built
+    around, with what was known about each when it was picked.
+
+    This is the sheet to read before ordering anything, and it is the only place
+    the guides appear together: :func:`plan_deletion` returns one plan per
+    guide, each carrying its own plasmid, so three genes with two guides each
+    are six results and no overview.
+
+    ``n`` numbers the guides WITHIN a gene, because that is what tells the
+    plasmids apart -- gene A's second guide is a different plasmid from gene
+    B's second, and neither is "guide 2" on its own.
+
+    FOUR COLUMNS ARE EMPTY FOR A LIBRARY GUIDE, deliberately. ``PAM``,
+    ``location_bp``, ``strand`` and ``off_targets`` are what scoring a spacer
+    against this genome produces, and a published spacer was never scored here.
+    An empty cell reads as not counted, which is true; a 0 under ``off_targets``
+    would read as none found, which is a claim nobody made. ``source`` says
+    which kind each row is.
+
+    ``feasible`` is that guide's own plasmid, and is empty until
+    :func:`plan_deletion` has filled the plans in: :func:`deletion_specs` stops
+    before planning, so its rows say what was chosen and not what came of it.
+    """
+    rows = []
+    seen: Dict[str, int] = {}
+    for item in plans:
+        seen[item.locus_tag] = seen.get(item.locus_tag, 0) + 1
+        g = item.guide
+        rows.append({
+            "locus_tag": item.locus_tag,
+            "n": seen[item.locus_tag],
+            "spacer": g.spacer,
+            "length_nt": len(g.spacer),
+            "PAM": g.pam,
+            # The sign is the readable half of a strand and the one a bench
+            # scientist checks; 1/-1 is teemi's internal spelling of it.
+            "strand": None if g.strand is None else ("+" if g.strand > 0 else "-"),
+            "location_bp": g.location,
+            # Guide.gc is a FRACTION, which is how the filter bounds are
+            # written. A sheet of spacers is read in percent.
+            "GC (%)": round(g.gc * 100, 1),
+            "off_targets": g.off_target_count,
+            "source": g.source,
+            "feasible": None if item.result is None else item.result.feasible,
+        })
+    frame = pd.DataFrame(rows, columns=[
+        "locus_tag", "n", "spacer", "length_nt", "PAM", "strand", "location_bp",
+        "GC (%)", "off_targets", "source", "feasible"])
+    # NULLABLE INTEGERS, or one library guide turns both columns to float and
+    # the sheet reads `28.0` and `0.0` for a base position and a count of
+    # off-targets. Int64 keeps the integers integers and the empty cells empty.
+    return frame.astype({"location_bp": "Int64", "off_targets": "Int64"})
 
 
 def plan_deletion(

@@ -86,6 +86,7 @@ def test_the_public_surface_is_small_and_complete():
             # gives one design per guide, and `plan_flow` promises one result.
             "checking_primers_for",
             "deletion_specs",
+            "guide_dataframe",
             "guides_for",
             "plan_deletion",
             "repairs_for",

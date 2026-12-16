@@ -73,6 +73,7 @@ from teemi.design.combinatorial.flow import (
     UnplannedTask,
     checking_primers_for,
     deletion_specs,
+    guide_dataframe,
     from_flow,
     guides_for,
     plan_deletion,
@@ -159,6 +160,7 @@ __all__ = [
     # one design per guide, and `plan_flow` promises one result.
     "checking_primers_for",
     "deletion_specs",
+    "guide_dataframe",
     "guides_for",
     "plan_deletion",
     "repairs_for",
