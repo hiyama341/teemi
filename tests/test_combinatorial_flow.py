@@ -35,6 +35,7 @@ from teemi.design.combinatorial.flow import (
     UnknownPart,
     UnplannedTask,
     checking_primers_for,
+    deletion_primer_dataframe,
     deletion_specs,
     from_flow,
     guide_dataframe,
@@ -1486,6 +1487,58 @@ def test_the_diversify_route_still_needs_a_cassette_for_its_site():
     assert len(plans) == 1
     assert plans[0].guide.source == "PS_SITE_1"
     assert plans[0].repair is None
+
+
+def test_the_run_wide_order_sheet_prints_a_shared_oligo_once():
+    """Two plasmids against one gene differ by the pair whose tails carry the
+    guide; everything else is bought once."""
+    plans, _ = plan_deletion(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+                repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+        offline=True,
+    )
+    frame = deletion_primer_dataframe(plans)
+    per_plasmid = sum(len(p.result.primers) for p in plans)
+    assert len(frame) < per_plasmid
+    # Shared first, which is the order it is ordered in.
+    assert list(frame["plasmids"]) == sorted(frame["plasmids"], reverse=True)
+    assert frame["plasmids"].max() == 2
+    shared = frame[frame["plasmids"] == 2]
+    own = frame[frame["plasmids"] == 1]
+    assert len(shared) + len(own) == len(frame)
+    # One pair per plasmid is the guide's own.
+    assert len(own) == 2 * len(plans)
+    for names in shared["used_by"]:
+        assert names == "T_0001 guide 1, T_0001 guide 2"
+
+
+def test_the_order_sheet_drops_the_columns_that_mean_one_design():
+    plans, _ = plan_deletion(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+                repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+        offline=True,
+    )
+    frame = deletion_primer_dataframe(plans)
+    # `primer` and `primer_id` name an oligo within ONE design and `n_uses`
+    # counts the junctions it serves there; none of the three survives a merge
+    # across designs.
+    for column in ("primer", "primer_id", "n_uses"):
+        assert column not in frame.columns
+    assert "sequence(5'-3')" in frame.columns
+
+
+def test_an_unplanned_run_has_no_order_sheet():
+    specs, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+                repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert deletion_primer_dataframe(specs).empty
 
 
 def test_the_guide_sheet_has_one_row_per_selected_guide():

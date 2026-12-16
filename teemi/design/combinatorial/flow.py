@@ -92,6 +92,7 @@ __all__ = [
     "UnhonouredSetting",
     "UnplannedTask",
     "checking_primers_for",
+    "deletion_primer_dataframe",
     "deletion_specs",
     "guide_dataframe",
     "guides_for",
@@ -1625,6 +1626,67 @@ def guide_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
     # the sheet reads `28.0` and `0.0` for a base position and a count of
     # off-targets. Int64 keeps the integers integers and the empty cells empty.
     return frame.astype({"location_bp": "Int64", "off_targets": "Int64"})
+
+
+def deletion_primer_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
+    """The WHOLE RUN's order sheet: one row per distinct oligo across every
+    plasmid, not one sheet per plasmid.
+
+    A deletion run builds the same cassette around a different spacer each
+    time, so the plasmids share all but two of their primers -- the pair whose
+    tails carry the guide. Printed per plasmid that is the same eight oligos
+    over and over, and the two that differ are buried among them. Printed once,
+    with ``plasmids`` saying how many use each, the sheet is the order: the
+    shared stock at the top, bought once, and the guide-specific pairs under it.
+
+    ``used_by`` names the plasmids as ``<locus tag> guide <n>``, the same ``n``
+    :func:`guide_dataframe` numbers them by.
+
+    Rows are ordered by how many plasmids share them, most first, so the
+    reusable oligos lead and the per-guide pairs follow. Within a count they
+    keep the order they were designed in.
+
+    A plan with no result contributes nothing: there are no primers until it is
+    planned.
+    """
+    from teemi.design.combinatorial.report import primer_dataframe
+
+    sequence = "sequence(5'-3')"
+    rows: Dict[str, dict] = {}
+    users: Dict[str, list] = {}
+    seen: Dict[str, int] = {}
+    for item in plans:
+        seen[item.locus_tag] = seen.get(item.locus_tag, 0) + 1
+        label = f"{item.locus_tag} guide {seen[item.locus_tag]}"
+        if item.result is None:
+            continue
+        for row in primer_dataframe(item.result).to_dict("records"):
+            oligo = row[sequence]
+            if oligo not in rows:
+                rows[oligo] = row
+                users[oligo] = []
+            if label not in users[oligo]:
+                users[oligo].append(label)
+
+    # The per-design columns that do not survive the merge: `primer` and
+    # `primer_id` name an oligo WITHIN one design, and `n_uses` counts the
+    # junctions it serves in that design. Across the run the honest counts are
+    # the two added below.
+    drop = {"primer", "primer_id", "n_uses"}
+    out = []
+    for oligo, row in rows.items():
+        kept = {k: v for k, v in row.items() if k not in drop}
+        kept["plasmids"] = len(users[oligo])
+        kept["used_by"] = ", ".join(users[oligo])
+        out.append(kept)
+    frame = pd.DataFrame(out)
+    if frame.empty:
+        return frame
+    columns = [c for c in frame.columns if c not in ("plasmids", "used_by")]
+    frame = frame[["plasmids", "used_by"] + columns]
+    return frame.sort_values(
+        "plasmids", ascending=False, kind="stable"
+    ).reset_index(drop=True)
 
 
 def plan_deletion(

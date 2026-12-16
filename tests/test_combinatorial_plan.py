@@ -85,6 +85,7 @@ def test_the_public_surface_is_small_and_complete():
             # rather than a branch of `plan_flow` because one deletion document
             # gives one design per guide, and `plan_flow` promises one result.
             "checking_primers_for",
+            "deletion_primer_dataframe",
             "deletion_specs",
             "guide_dataframe",
             "guides_for",

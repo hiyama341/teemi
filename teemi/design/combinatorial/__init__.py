@@ -72,6 +72,7 @@ from teemi.design.combinatorial.flow import (
     UnknownPart,
     UnplannedTask,
     checking_primers_for,
+    deletion_primer_dataframe,
     deletion_specs,
     guide_dataframe,
     from_flow,
@@ -159,6 +160,7 @@ __all__ = [
     # rather than a branch of `plan_flow` because one deletion document gives
     # one design per guide, and `plan_flow` promises one result.
     "checking_primers_for",
+    "deletion_primer_dataframe",
     "deletion_specs",
     "guide_dataframe",
     "guides_for",
