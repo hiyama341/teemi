@@ -68,9 +68,15 @@ from teemi.design.combinatorial.design import Diagnostic, Violation
 from teemi.design.combinatorial.flow import (
     FlowDocument,
     UndecidedPosition,
+    UnhonouredSetting,
     UnknownPart,
+    UnplannedTask,
+    deletion_specs,
     from_flow,
+    guides_for,
+    plan_deletion,
     plan_flow,
+    repairs_for,
 )
 from teemi.design.combinatorial.export import (
     ALL_CONSTRUCTS,
@@ -146,4 +152,14 @@ __all__ = [
     "plan_flow",
     "UndecidedPosition",
     "UnknownPart",
+    # The gene deletion half: guides and repair separately, both together as
+    # specs, and the planned designs. `plan_deletion` is a second entry point
+    # rather than a branch of `plan_flow` because one deletion document gives
+    # one design per guide, and `plan_flow` promises one result.
+    "deletion_specs",
+    "guides_for",
+    "plan_deletion",
+    "repairs_for",
+    "UnhonouredSetting",
+    "UnplannedTask",
 ]

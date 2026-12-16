@@ -81,6 +81,15 @@ def test_the_public_surface_is_small_and_complete():
             "plan_flow",
             "UndecidedPosition",
             "UnknownPart",
+            # The gene deletion half. `plan_deletion` is a second entry point
+            # rather than a branch of `plan_flow` because one deletion document
+            # gives one design per guide, and `plan_flow` promises one result.
+            "deletion_specs",
+            "guides_for",
+            "plan_deletion",
+            "repairs_for",
+            "UnhonouredSetting",
+            "UnplannedTask",
             # The whole build in one folder, or one zip for a backend.
             "write_bundle",
             "write_bundle_zip",
