@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 import teemi.design.combinatorial as cb
 from teemi.design.combinatorial.flow import (
+    GUIDE_SLOT,
     TOPOLOGY_BY_METHOD,
     TRANSLATED_TYPES,
     FlowDocument,
@@ -32,8 +33,10 @@ from teemi.design.combinatorial.flow import (
     UnhonouredSetting,
     UnknownPart,
     UnplannedTask,
+    deletion_specs,
     from_flow,
     guides_for,
+    plan_deletion,
     plan_flow,
     repairs_for,
 )
@@ -1308,3 +1311,196 @@ def test_the_diversify_route_repairs_nothing():
 def test_an_expression_document_has_nothing_to_repair():
     with pytest.raises(UnplannedTask):
         repairs_for(document(PLASMID))
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> one DesignSpec per guide
+# --------------------------------------------------------------------------- #
+
+#: Stand-ins for the cassette parts, long enough for a footprint to be found in
+#: each. FABRICATED, not the real promoter and ribozyme: what is checked below is
+#: that the declared order reaches the spec, which no real sequence would show
+#: better than a distinguishable one.
+CASSETTE_LIBRARY = {
+    "PRO_AFUM_U3": (
+        "ATCTTCGAATGTGATTCGCCTTCTAAATCCTAGAAATCGGCAGCCTTCTTTTCAATCCCG"
+        "TCGCTGAACCAGCTTAGCCTTTAACAACGCTCTTAATCCTCCTCGCAGGCCTCCGTTAGT"
+    ),
+    "TRNA_ANID_GLY": (
+        "GAGGTCGCGCCTTCTTGGGTCAATAAGAAAGCCGTGTTCGCCTTCGACTAGCACAGGTAT"
+        "TGTTAGTAATACCGCCCGGTCAGCAAAGAGAGTGATACAGAACAGCGCAGTCAAAATCGC"
+    ),
+    "SCAF_SPCAS9_FULL": (
+        "ATGAAGTAGCGCCGCGGTAGCCGCCAAGCGACAATGGGCTCGTGGGCGATTGGTCACATA"
+        "ATGGTAGGCTATGCCTCCCGTCTGTGCCGCCTTAGTCTGCTATGGCAAGACCGGATACAT"
+    ),
+    "RIBO_HDV_NOD": (
+        "CTGAATGAAGTACACTCTGGTATTGGAAGTTGCGTACGTCCACAGAGCGCAGTTTACAGA"
+        "GCGCACCCCGTAAATGAGCGCCGCAAGTATCCCTCTGAGTAGTATGTTCCCGGGTATAAT"
+    ),
+    "TER_ANID_TRPC": (
+        "CGGTTTACAAGTCGAAAAATCCCGAACACGGACGCGAGATTTGCTGTCGCAAATCGCCCC"
+        "GATCAGAGCTCCTTTTATGGTCGCGAAAGACGGGTGAATCTAACTATTGCCTGCTTGTCA"
+    ),
+}
+
+
+def _invivo(**target) -> dict:
+    """A deletion document on the one method that declares a cassette."""
+    raw = _deletion(**target)
+    raw["method"] = "gd-invivo"
+    raw["assembly"] = {"target_tm_c": 60, "homology_bp": 50, "min_footprint_nt": 15}
+    return raw
+
+
+@pytest.mark.parametrize(
+    "method,names",
+    [
+        ("gd-user", "RIBO_HH_NOD"),
+        ("gd-multiplex", "REP_LBCAS12A"),
+    ],
+)
+def test_a_method_with_no_cassette_says_which_fact_is_missing(method, names):
+    """Not merely that one is missing: gd-user's hammerhead is 25 nt of 37, and
+    gd-multiplex has every part and no declared order."""
+    raw = _invivo(repair={"kind": "none"})
+    raw["method"] = method
+    with pytest.raises(UnhonouredSetting) as refused:
+        deletion_specs(raw, library=CASSETTE_LIBRARY, genome=_repair_genome("T_0001"))
+    assert refused.value.setting == "method"
+    assert names in str(refused.value)
+
+
+def test_the_cassette_reaches_the_spec_in_the_order_flow_declares():
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(plans) == 1
+    ids = [position.id for position in plans[0].spec.positions]
+    assert ids == [
+        "PRO_AFUM_U3",
+        "TRNA_ANID_GLY",
+        "T_0001_1_protospacer",
+        "SCAF_SPCAS9_FULL",
+        "RIBO_HDV_NOD",
+        "TER_ANID_TRPC",
+    ]
+
+
+def test_the_guide_is_what_fills_the_protospacer_slot():
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    plan_one = plans[0]
+    slot = next(p for p in plan_one.spec.positions if p.id.endswith(GUIDE_SLOT))
+    assert slot.parts[0].source.sequence == plan_one.guide.spacer
+    # And every other position is the library's own sequence, unaltered.
+    for position in plan_one.spec.positions:
+        if position.id in CASSETTE_LIBRARY:
+            assert position.parts[0].source.sequence == CASSETTE_LIBRARY[position.id]
+
+
+def test_the_guide_rides_in_the_tails_rather_than_being_amplified():
+    """A spacer is 20 bp. Amplifying it is a critical no_footprint for every
+    design, and it is not a fragment in any of these methods: it is built into
+    the primers that join the elements either side of it."""
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    slot = next(p for p in plans[0].spec.positions if p.id.endswith(GUIDE_SLOT))
+    assert slot.in_tail is True
+    assert [p.in_tail for p in plans[0].spec.positions].count(True) == 1
+
+
+def test_the_spec_is_linear_because_it_is_the_insert_and_not_the_vector():
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert plans[0].spec.design.topology == "linear"
+
+
+def test_every_guide_is_its_own_plasmid_and_they_share_one_repair():
+    """More guides is more plasmids, and one gene is one deletion."""
+    plans, _ = deletion_specs(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "arms", "arm_length_bp": 150},
+        ),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(plans) == 3
+    assert len({p.spec.design.name for p in plans}) == 3
+    assert len({id(p.repair) for p in plans}) == 1
+    assert plans[0].repair.kind == "arms"
+
+
+def test_a_cassette_part_the_library_lacks_names_the_method():
+    short = {k: v for k, v in CASSETTE_LIBRARY.items() if k != "RIBO_HDV_NOD"}
+    with pytest.raises(UnknownPart) as missing:
+        deletion_specs(
+            _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+            library=short,
+            genome=_repair_genome("T_0001"),
+        )
+    assert missing.value.part_id == "RIBO_HDV_NOD"
+    assert "gd-invivo" in str(missing.value)
+
+
+def test_the_assembly_settings_reach_the_spec():
+    """The same block the expression task sends, translated the same way --
+    which is why that translation is one function now."""
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    primer_design = plans[0].spec.primer_design
+    assert primer_design.target_tm == 60
+    assert primer_design.footprint_len_min == 15
+    assert primer_design.junction.homology_length == 50
+
+
+def test_the_diversify_route_still_needs_a_cassette_for_its_site():
+    """A platform site is a guide like any other: it rides a plasmid too."""
+    plans, _ = deletion_specs(
+        _invivo(
+            route="diversify",
+            site_ids=["PS_SITE_1"],
+            genes=[],
+            repair={"kind": "none"},
+        ),
+        library={**CASSETTE_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    assert len(plans) == 1
+    assert plans[0].guide.source == "PS_SITE_1"
+    assert plans[0].repair is None
+
+
+def test_planning_fills_in_the_result():
+    plans, _ = plan_deletion(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=CASSETTE_LIBRARY,
+        genome=_repair_genome("T_0001"),
+        offline=True,
+    )
+    result = plans[0].result
+    assert result is not None
+    assert result.spec is plans[0].spec
+    # Five amplified parts and the guide in their tails: five PCRs, five pairs.
+    assert len(result.pcrs) == 5
+    assert len(result.primers) == 10
+    assert result.feasible
+
+
+def test_an_expression_document_is_not_a_deletion_to_specify():
+    with pytest.raises(UnplannedTask):
+        deletion_specs(document(PLASMID), library=CASSETTE_LIBRARY)

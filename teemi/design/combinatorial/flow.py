@@ -73,7 +73,9 @@ from teemi.design.combinatorial.spec import DesignSpec, load_spec
 
 __all__ = [
     "Arm",
+    "CASSETTE_BY_METHOD",
     "CAS_TYPE_BY_NUCLEASE",
+    "DeletionPlan",
     "CheckingPrimers",
     "Guide",
     "RepairTemplate",
@@ -87,7 +89,9 @@ __all__ = [
     "TargetGene",
     "UnhonouredSetting",
     "UnplannedTask",
+    "deletion_specs",
     "guides_for",
+    "plan_deletion",
     "repairs_for",
     "UndecidedPosition",
     "UnknownPart",
@@ -120,6 +124,47 @@ TOPOLOGY_BY_METHOD = {
     # untailed, which on a two-block RoCi document would leave the plasmid backbone's
     # outer ends with no homology and nothing to close on.
     "he-roci": "circular",
+}
+
+#: The slot in a cassette that the design's own guide fills. FLOW writes it
+#: this way in ``Method.cassette``: every other entry is a ``part_id`` and this
+#: one is the thing being designed.
+GUIDE_SLOT = "protospacer"
+
+#: The sgRNA expression cassette each method builds, exactly as FLOW declares it
+#: on ``Method.cassette`` -- the app renders that list, so a second copy here
+#: that disagreed would be two answers to one question.
+#:
+#: ONE METHOD, because one method declares one. The ``gd-invivo`` entry is the
+#: ESF-CRISPR cassette, and the paper's reason for a third cassette architecture
+#: is that the older two carry repeated sequence: every element here is unique
+#: in the assembly, which is the property homology fusion depends on.
+CASSETTE_BY_METHOD = {
+    "gd-invivo": (
+        "PRO_AFUM_U3",
+        "TRNA_ANID_GLY",
+        GUIDE_SLOT,
+        "SCAF_SPCAS9_FULL",
+        "RIBO_HDV_NOD",
+        "TER_ANID_TRPC",
+    ),
+}
+
+#: Why the other two methods have no cassette, so the refusal can say which
+#: fact is missing rather than only that one is. Delete an entry the day its
+#: blocker clears -- each is a statement about FLOW's library, not about teemi.
+CASSETTE_BLOCKED_BY_METHOD = {
+    "gd-user": (
+        "the library's RIBO_HH_NOD is 25 nt of a hammerhead ribozyme that is "
+        "about 37, so the cassette cannot be written down from it; its "
+        "SCAF_SPCAS9 is 28 nt against the 76 nt SCAF_SPCAS9_FULL as well"
+    ),
+    "gd-multiplex": (
+        "the parts are all in the library -- REP_LBCAS12A, PRO_AFUM_U3, "
+        "TER_AFUM_U3, TRNA_ANID_GLY -- but how many times the repeat and the "
+        "spacer alternate, and where the tRNA sits among them, is not declared "
+        "anywhere; guessing the order of an array is guessing the design"
+    ),
 }
 
 #: FLOW's nuclease names against the ``cas_type`` the guide finder knows.
@@ -572,6 +617,25 @@ class RepairTemplate(NamedTuple):
     arms: Optional[Tuple[Arm, Arm]] = None
 
 
+class DeletionPlan(NamedTuple):
+    """One plasmid's worth of a deletion: one guide, its cassette, its repair.
+
+    One per GUIDE and not per gene, which is the other way round from
+    :class:`RepairTemplate`: FLOW says of ``sgrna_count`` that more guides is
+    more plasmids, so three guides against one gene are three of these sharing
+    one repair.
+
+    ``result`` is filled by :func:`plan_deletion` and left empty by the specs
+    alone, the same split :func:`from_flow` and :func:`plan_flow` already make.
+    """
+
+    locus_tag: str
+    guide: Guide
+    spec: DesignSpec
+    repair: Optional[RepairTemplate] = None
+    result: Optional[Any] = None
+
+
 class UnplannedTask(NotImplementedError):
     """A document this module can read and :func:`from_flow` cannot design.
 
@@ -635,6 +699,42 @@ class UnknownPart(ValueError):
         )
         self.part_id = part_id
         self.wanted_by = wanted_by
+
+
+def _primer_design_from(settings: AssemblySettings, policy: Mapping) -> Dict[str, object]:
+    """The spec's ``primer_design`` block, from the assembly settings.
+
+    Lifted out of :func:`from_flow` unchanged when the deletion task arrived:
+    both documents carry the same ``assembly`` block, by the same ``$ref``, so
+    both translate it the same way or one of them is quietly planning at
+    different reaction conditions from the other.
+    """
+    junction: Dict[str, object] = {}
+    if settings.homology_bp is not None:
+        junction["homology_length"] = settings.homology_bp
+    if settings.tune_overhangs is not None:
+        junction["tune_overhangs"] = settings.tune_overhangs
+    # The one piece of policy that hangs off a FLOW field: how to search, once
+    # tune_overhangs has said to.
+    if "split_search" in policy:
+        junction["split_search"] = policy["split_search"]
+
+    primer_design: Dict[str, object] = {}
+    if settings.target_tm_c is not None:
+        primer_design["target_tm"] = settings.target_tm_c
+    if settings.min_footprint_nt is not None:
+        primer_design["footprint_len_min"] = settings.min_footprint_nt
+    if settings.polymerase:
+        # "It selects the Tm model; choosing that model is the backend's job."
+        primer_design["polymerase"] = settings.polymerase
+    if settings.primer_conc_um is not None:
+        # Parsed since the schema was first mirrored and dropped on the floor
+        # ever since, which left a document asking for 0.5 uM being planned at
+        # pydna's 0.25 and every NEB number a degree under the web form.
+        primer_design["primer_conc_um"] = settings.primer_conc_um
+    if junction:
+        primer_design["junction"] = junction
+    return primer_design
 
 
 def _sequence(
@@ -791,32 +891,7 @@ def from_flow(
             f"{', '.join(o.id for o in doc.oligos)}"
         )
 
-    settings = doc.assembly
-    junction: Dict[str, object] = {}
-    if settings.homology_bp is not None:
-        junction["homology_length"] = settings.homology_bp
-    if settings.tune_overhangs is not None:
-        junction["tune_overhangs"] = settings.tune_overhangs
-    # The one piece of policy that hangs off a FLOW field: how to search, once
-    # tune_overhangs has said to.
-    if "split_search" in policy:
-        junction["split_search"] = policy["split_search"]
-
-    primer_design: Dict[str, object] = {}
-    if settings.target_tm_c is not None:
-        primer_design["target_tm"] = settings.target_tm_c
-    if settings.min_footprint_nt is not None:
-        primer_design["footprint_len_min"] = settings.min_footprint_nt
-    if settings.polymerase:
-        # "It selects the Tm model; choosing that model is the backend's job."
-        primer_design["polymerase"] = settings.polymerase
-    if settings.primer_conc_um is not None:
-        # Parsed since the schema was first mirrored and dropped on the floor
-        # ever since, which left a document asking for 0.5 uM being planned at
-        # pydna's 0.25 and every NEB number a degree under the web form.
-        primer_design["primer_conc_um"] = settings.primer_conc_um
-    if junction:
-        primer_design["junction"] = junction
+    primer_design = _primer_design_from(doc.assembly, policy)
 
     raw: Dict[str, object] = {
         "design": {
@@ -1294,3 +1369,200 @@ def repairs_for(
             )
         )
     return tuple(repairs), tuple(notes)
+
+
+def _cassette_for(method: str) -> Tuple[str, ...]:
+    """The cassette a method builds, or why it has none."""
+    if method in CASSETTE_BY_METHOD:
+        return CASSETTE_BY_METHOD[method]
+    raise UnhonouredSetting(
+        "method",
+        CASSETTE_BLOCKED_BY_METHOD.get(
+            method, f"no cassette is declared for {method!r}"
+        ),
+    )
+
+
+def deletion_specs(
+    document: Union[FlowDocument, Mapping],
+    *,
+    library: Mapping[str, str],
+    genome=None,
+    cache_dir=None,
+    policy: Optional[Mapping] = None,
+) -> Tuple[Tuple[DeletionPlan, ...], Tuple[str, ...]]:
+    """A gene deletion document -> one :class:`DesignSpec` per guide.
+
+    :func:`from_flow`'s counterpart for the other task, and it returns many
+    where that returns one: a deletion's guides are separate plasmids, so a
+    document asking for three guides against one gene is three designs that
+    happen to share a repair template.
+
+    Parameters
+    ----------
+    library : Mapping[str, str]
+        ``part_id`` to DNA. Every cassette element is resolved through it, so
+        the sequences come from the same library the guides were chosen from.
+    genome : Dseqrecord, optional
+        Passed to :func:`guides_for` and :func:`repairs_for`; fetched from the
+        document's accession when both need one and neither was given it.
+    policy : Mapping, optional
+        As :func:`from_flow` takes it: the bounds and weights FLOW never sends.
+
+    Returns
+    -------
+    plans : tuple of DeletionPlan
+        One per guide, in gene order then guide order, each with its spec and
+        its gene's repair. ``result`` is empty; :func:`plan_deletion` fills it.
+    notes : tuple of str
+        Everything :func:`guides_for` and :func:`repairs_for` reported, and
+        anything this step added.
+
+    Notes
+    -----
+    THE SPEC IS THE CASSETTE, NOT THE PLASMID, and it is linear. The ESF-CRISPR
+    plasmid is four PCR fragments fused in the host -- AMA1 in two halves, the
+    sgRNA cassette split across two of them, Af_pyrG and cas9 -- and two of those
+    four can only be amplified from pAC1935, which was never deposited. So the
+    whole plasmid cannot be specified from anything on hand, while the cassette
+    inside it can: it is the insert the user's own guide goes into, every element
+    of it resolves in the library, and it is what FLOW's method card declares.
+    ``data/external/fungal/ESF_CRISPR_FRAGMENTS.md`` in the app's repository is
+    where the four-fragment architecture is written down.
+    """
+    doc = (
+        document
+        if isinstance(document, FlowDocument)
+        else FlowDocument.model_validate(document)
+    )
+    if doc.task != "gene-deletion":
+        raise UnplannedTask(doc.task, doc.method)
+
+    cassette = _cassette_for(doc.method)
+    policy = dict(policy or {})
+
+    if genome is None and doc.target.route == "gene":
+        genome = _genome_of(doc, cache_dir)
+
+    guides, notes = guides_for(doc, library=library, genome=genome)
+    repairs, repair_notes = repairs_for(doc, genome=genome, cache_dir=cache_dir)
+    notes = tuple(notes) + tuple(repair_notes)
+    repair_by_tag = {repair.locus_tag: repair for repair in repairs}
+
+    primer_design = _primer_design_from(doc.assembly, policy)
+    plans = []
+    seen: Dict[str, int] = {}
+    for guide in guides:
+        seen[guide.locus_tag] = seen.get(guide.locus_tag, 0) + 1
+        number = seen[guide.locus_tag]
+        positions = []
+        for element in cassette:
+            if element == GUIDE_SLOT:
+                # THE GUIDE RIDES IN THE TAILS. A spacer is 20 bp and pydna
+                # cannot design a footprint onto 20 bp at any sensible Tm, so a
+                # slot amplified like the rest comes back as a critical
+                # `no_footprint` for every design. It is not a fragment in any
+                # of these methods: it is built into the primers that join the
+                # elements either side of it, which is what in_tail means.
+                positions.append(
+                    {
+                        "id": f"{guide.locus_tag}_{number}_{GUIDE_SLOT}",
+                        "name": f"{guide.locus_tag} guide {number} ({guide.source})",
+                        "parts": [
+                            {
+                                "id": f"{guide.locus_tag}_{number}_spacer",
+                                "source": {
+                                    "type": "inline",
+                                    "sequence": guide.spacer,
+                                },
+                            }
+                        ],
+                        "in_tail": True,
+                    }
+                )
+                continue
+            if element not in library:
+                raise UnknownPart(element, f"method {doc.method!r} cassette")
+            positions.append(
+                {
+                    "id": element,
+                    "parts": [
+                        {
+                            "id": element,
+                            "source": {
+                                "type": "inline",
+                                "sequence": library[element],
+                            },
+                        }
+                    ],
+                }
+            )
+
+        raw: Dict[str, object] = {
+            "design": {
+                "name": f"{doc.method} {guide.locus_tag} guide {number}",
+                # Linear, because this is the insert and not the vector: the
+                # cassette is carried in a plasmid that closes elsewhere, so a
+                # circular spec would ask for a junction between the terminator
+                # and the promoter that nothing makes.
+                "topology": "linear",
+                "description": (
+                    f"{doc.task} / {doc.method} / {doc.organism.key} / "
+                    f"{guide.locus_tag}"
+                ),
+            },
+            "positions": positions,
+        }
+        if primer_design:
+            raw["primer_design"] = primer_design
+        for key in ("constraints", "objective"):
+            if key in policy:
+                raw[key] = policy[key]
+
+        plans.append(
+            DeletionPlan(
+                locus_tag=guide.locus_tag,
+                guide=guide,
+                spec=load_spec(raw),
+                repair=repair_by_tag.get(guide.locus_tag),
+            )
+        )
+
+    if not plans:
+        notes = notes + ("no guide survived, so there is nothing to design",)
+    return tuple(plans), notes
+
+
+def plan_deletion(
+    document: Union[FlowDocument, Mapping],
+    *,
+    library: Mapping[str, str],
+    genome=None,
+    cache_dir=None,
+    policy: Optional[Mapping] = None,
+    **plan_kwargs,
+) -> Tuple[Tuple[DeletionPlan, ...], Tuple[str, ...]]:
+    """:func:`deletion_specs`, then :func:`~teemi.design.combinatorial.report.plan`
+    on each one.
+
+    Returns the same plans with ``result`` filled in. ``plan_kwargs`` go straight
+    to ``plan``, so ``offline`` and ``include_designs`` work as they do there.
+    """
+    from teemi.design.combinatorial.report import plan
+    from teemi.design.combinatorial.sources import SourceResolver
+
+    plans, notes = deletion_specs(
+        document,
+        library=library,
+        genome=genome,
+        cache_dir=cache_dir,
+        policy=policy,
+    )
+    resolver = SourceResolver()
+    return (
+        tuple(
+            found._replace(result=plan(found.spec, sources=resolver, **plan_kwargs))
+            for found in plans
+        ),
+        notes,
+    )
