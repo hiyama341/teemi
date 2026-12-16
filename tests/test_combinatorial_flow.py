@@ -29,8 +29,10 @@ from teemi.design.combinatorial.flow import (
     TRANSLATED_TYPES,
     FlowDocument,
     UndecidedPosition,
+    UnhonouredSetting,
     UnknownPart,
     UnplannedTask,
+    guides_for,
     from_flow,
     plan_flow,
 )
@@ -878,3 +880,245 @@ def test_the_structure_tm_bound_never_crosses_two_engines(library):
     assert (
         max(abs(g) for g in gaps) > 0.5
     ), "if the two engines agreed, keeping them apart would not matter"
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> the guides it asks for
+#
+# On a 300 bp CDS written down here rather than the real assembly: these check
+# what the document means, and the genome is injected so no test fetches one.
+# `tests/test_fetch_sequences.py` covers the fetching.
+# --------------------------------------------------------------------------- #
+
+CDS = (
+    "GCTAAAGACAATTACATAACATACACGTCAGCACGAAACTTGTTGGCCCAGTGTGAATCGCTTAAGGGT"
+    "TAAGTAAGTGTGATGCATACGCCTTTACTTGCTGTGTCCACCCCATCGGACTGGCATTTTTATTACACT"
+    "CAGAAACAGAACTCGGGTAATTTTGACAGGTCACGCAGAGGCGCGCCCTCCTGAAGTGCGTGGACACTC"
+    "GCTATGAATCTCTGATTTACCCACTCTGCCAAACTCCAGCGCGGTCAGTTCCATCACCCTAAGTAACCG"
+    "AATAATGCGTTCGCTCTATTGACT"
+)
+FLANK = "A" * 50
+
+
+def _genome(*cds_by_tag) -> "Dseqrecord":
+    """A genome of one contig, with a CDS per locus tag asked for."""
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from pydna.dseqrecord import Dseqrecord
+
+    sequence, features = FLANK, []
+    for tag, cds in cds_by_tag:
+        features.append(
+            SeqFeature(
+                FeatureLocation(len(sequence), len(sequence) + len(cds), strand=1),
+                type="CDS",
+                qualifiers={"locus_tag": [tag]},
+            )
+        )
+        sequence += cds + FLANK
+    genome = Dseqrecord(sequence)
+    genome.features = features
+    return genome
+
+
+def _deletion(**target) -> dict:
+    """A gene deletion document with one gene, overridable per test."""
+    filters = {
+        "off_target_upper": 10,
+        "off_target_seed": 13,
+        "gc_lower": 0,
+        "gc_upper": 1,
+        "pick": "fewest-off-targets",
+    }
+    filters.update(target.pop("guide_filter", {}))
+    body = {
+        "route": "gene",
+        "nuclease": "Cas9",
+        "genes": [{"locus_tag": "T_0001", "sgrna_count": 2}],
+        "repair": {"kind": "none"},
+        "guide_filter": filters,
+    }
+    body.update(target)
+    return {
+        "flow_schema_version": "1.0",
+        "task": "gene-deletion",
+        "method": "gd-user",
+        "organism": {"key": "a-nidulans"},
+        "target": body,
+    }
+
+
+def test_an_expression_document_has_no_guides_to_find():
+    with pytest.raises(UnplannedTask):
+        guides_for(document(PLASMID), library={})
+
+
+def test_mad7_is_refused_rather_than_sent_down_the_cas12a_route():
+    """TTTV is not TTTN. Scanning a TTTV pattern for a TTTN enzyme drops every
+    site whose fourth base is T, and says nothing about having done so."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        guides_for(_deletion(nuclease="MAD7"), library={}, genome=_genome(("T_0001", CDS)))
+    assert refused.value.setting == "nuclease"
+    assert "MAD7" in str(refused.value)
+
+
+def test_an_upstream_window_is_refused_because_nothing_is_scanned_there():
+    with pytest.raises(UnhonouredSetting) as refused:
+        guides_for(
+            _deletion(guide_window={"from": 0, "to": 1, "upstream_bp": 100}),
+            library={},
+            genome=_genome(("T_0001", CDS)),
+        )
+    assert refused.value.setting == "guide_window.upstream_bp"
+
+
+def test_the_diversify_route_needs_no_genome_at_all():
+    """A platform site is a curated protospacer, so its id is the answer."""
+    guides, notes = guides_for(
+        _deletion(route="diversify", site_ids=["PS_SITE_1"], genes=[]),
+        library={"PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    assert [(g.spacer, g.source) for g in guides] == [
+        ("ACGTACGTACGTACGTACGT", "PS_SITE_1")
+    ]
+    assert notes == ()
+
+
+def test_a_published_guide_fills_a_slot_rather_than_adding_one():
+    """FLOW's schema says the count is the total: a gene wanting two guides
+    where one is published wants one designed."""
+    guides, notes = guides_for(
+        _deletion(
+            genes=[
+                {
+                    "locus_tag": "T_0001",
+                    "sgrna_count": 2,
+                    "library_guides": ["PS_PUBLISHED"],
+                }
+            ]
+        ),
+        library={"PS_PUBLISHED": "GGGGCCCCGGGGCCCCGGGG"},
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert len(guides) == 2
+    assert guides[0].source == "PS_PUBLISHED"
+    assert guides[1].source == "designed"
+    assert any("came from the library" in note for note in notes)
+
+
+def test_a_library_guide_carries_only_what_the_library_knows():
+    """Not a zero off-target count, which would read as 'none' where the truth
+    is 'not counted against this genome'."""
+    guides, _ = guides_for(
+        _deletion(route="diversify", site_ids=["PS_SITE_1"], genes=[]),
+        library={"PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    only = guides[0]
+    assert (only.pam, only.location, only.strand, only.off_target_count) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert only.gc == 0.5
+
+
+def test_a_library_guide_that_is_not_in_the_library_fails_loudly():
+    with pytest.raises(UnknownPart):
+        guides_for(
+            _deletion(route="diversify", site_ids=["PS_NOT_THERE"], genes=[]),
+            library={},
+        )
+
+
+def test_every_guide_returned_lies_inside_the_window_that_was_asked_for():
+    genome = _genome(("T_0001", CDS))
+    wide, _ = guides_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 40}],
+            guide_window={"from": 0, "to": 1, "upstream_bp": 0},
+        ),
+        library={},
+        genome=genome,
+    )
+    narrow, _ = guides_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 40}],
+            guide_window={"from": 0, "to": 0.25, "upstream_bp": 0},
+        ),
+        library={},
+        genome=genome,
+    )
+    assert wide, "the fixture found no guides, so this checks nothing"
+    assert 0 < len(narrow) < len(wide)
+    # The protospacer's START is what the fraction is measured on, and 20 is
+    # Cas9's spacer length, so ``location`` one past its end puts the start at
+    # ``location - 20``.
+    assert max(g.location - 20 for g in narrow) <= 0.25 * len(CDS)
+
+
+def test_pick_chooses_between_the_guides_that_survived():
+    genome = _genome(("T_0001", CDS))
+    nearest, _ = guides_for(
+        _deletion(guide_filter={"pick": "start-of-gene"}),
+        library={},
+        genome=genome,
+    )
+    fewest, _ = guides_for(
+        _deletion(guide_filter={"pick": "fewest-off-targets"}),
+        library={},
+        genome=genome,
+    )
+    assert [g.location for g in nearest] == sorted(g.location for g in nearest)
+    assert nearest[0].location == min(
+        g.location
+        for g in guides_for(
+            _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 40}]),
+            library={},
+            genome=genome,
+        )[0]
+    )
+    assert [g.off_target_count for g in fewest] == sorted(
+        g.off_target_count for g in fewest
+    )
+
+
+def test_the_genes_come_back_in_the_order_the_document_lists_them():
+    guides, _ = guides_for(
+        _deletion(
+            genes=[
+                {"locus_tag": "T_0002", "sgrna_count": 1},
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+            ]
+        ),
+        library={},
+        genome=_genome(("T_0001", CDS), ("T_0002", CDS)),
+    )
+    assert [g.locus_tag for g in guides] == ["T_0002", "T_0001"]
+
+
+def test_a_gene_that_cannot_fill_its_count_says_so():
+    guides, notes = guides_for(
+        _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 500}]),
+        library={},
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert 0 < len(guides) < 500
+    assert any("survived the filters" in note for note in notes)
+
+
+def test_the_filter_numbers_are_the_documents_own():
+    """`guide_filter` is four of SgRNAargs' parameters under the same names, so
+    a tightened bound has to show up as fewer guides and nothing else."""
+    genome = _genome(("T_0001", CDS))
+    everything = _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 40}])
+    loose, _ = guides_for(everything, library={}, genome=genome)
+
+    tight = _deletion(
+        genes=[{"locus_tag": "T_0001", "sgrna_count": 40}],
+        guide_filter={"gc_lower": 0.55, "gc_upper": 0.8},
+    )
+    strict, _ = guides_for(tight, library={}, genome=genome)
+
+    assert strict, "no guide passed the tighter bound, so this checks nothing"
+    assert len(strict) < len(loose)
+    assert all(0.55 <= g.gc <= 0.8 for g in strict)

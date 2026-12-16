@@ -55,14 +55,16 @@ schema is explicit that the sequence comes from the id and never from the name
 
 from __future__ import annotations
 
-from typing import Annotated, Dict, Literal, Mapping, Optional, Tuple, Union
+from typing import Annotated, Dict, Literal, Mapping, NamedTuple, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from teemi.design.combinatorial.spec import DesignSpec, load_spec
 
 __all__ = [
+    "CAS_TYPE_BY_NUCLEASE",
     "CheckingPrimers",
+    "Guide",
     "FlowDocument",
     "GuideFilter",
     "GuideWindow",
@@ -71,7 +73,9 @@ __all__ = [
     "TRANSLATED_TYPES",
     "Target",
     "TargetGene",
+    "UnhonouredSetting",
     "UnplannedTask",
+    "guides_for",
     "UndecidedPosition",
     "UnknownPart",
     "from_flow",
@@ -103,6 +107,21 @@ TOPOLOGY_BY_METHOD = {
     # untailed, which on a two-block RoCi document would leave the plasmid backbone's
     # outer ends with no homology and nothing to close on.
     "he-roci": "circular",
+}
+
+#: FLOW's nuclease names against the ``cas_type`` the guide finder knows.
+#:
+#: MAD7 IS ABSENT ON PURPOSE. It is a Cas12a-family enzyme and the obvious thing
+#: is to send it down the ``cas12a`` route, but that route scans ``TTT[ACG]``,
+#: which is TTTV. FLOW's library records MAD7's PAM as TTTN, from Mortensen, and
+#: TTTN includes TTTT. Scanning TTTV for a TTTN enzyme silently drops every site
+#: whose fourth base is T, and a guide table missing a quarter of its sites with
+#: nothing said is worse than no guide table. Giving teemi a MAD7 of its own is a
+#: change to the nuclease parameters every caller shares and needs its own
+#: source read, so it is a decision rather than a line here.
+CAS_TYPE_BY_NUCLEASE = {
+    "Cas9": "cas9",
+    "Cpf1/Cas12a": "cas12a",
 }
 
 #: The methods each task offers, which no single enum can express: FLOW states
@@ -462,6 +481,47 @@ class FlowDocument(_Frozen):
         return self.topology or TOPOLOGY_BY_METHOD[self.method]
 
 
+class UnhonouredSetting(ValueError):
+    """The document asks for something this version would have to ignore.
+
+    Raised rather than noted, and noted rather than ignored, because the
+    settings it covers are ones the user chose on a screen. A window the app
+    offers and the backend quietly widens, or a nuclease it offers and the
+    backend quietly substitutes, gives back guides that answer a different
+    question from the one that was asked -- and nothing in the result says so.
+    Refusing is the only answer that cannot mislead.
+
+    Attributes
+    ----------
+    setting : str
+        The field, by the name it travels under.
+    """
+
+    def __init__(self, setting: str, reason: str) -> None:
+        super().__init__(f"{setting}: {reason}")
+        self.setting = setting
+        self.reason = reason
+
+
+class Guide(NamedTuple):
+    """One spacer against one gene, designed here or taken from the library.
+
+    A library guide carries only what a ``part_id`` and its DNA can say, so
+    ``pam``, ``location``, ``strand`` and ``off_target_count`` are ``None`` on
+    one: it was published as working rather than scored against this genome, and
+    a zero would read as "no off-targets" when what is true is "not counted".
+    """
+
+    locus_tag: str
+    spacer: str
+    source: str
+    gc: float
+    pam: Optional[str] = None
+    location: Optional[int] = None
+    strand: Optional[int] = None
+    off_target_count: Optional[int] = None
+
+
 class UnplannedTask(NotImplementedError):
     """A document this module can read and :func:`from_flow` cannot design.
 
@@ -510,14 +570,21 @@ class UnknownPart(ValueError):
     FLOW's schema notes that ``parts.json`` is generated, that ids have been
     retired before, and that its own lookup returns undefined silently -- so an
     unpinned reference can fail quietly.  Here it fails loudly.
+
+    ``wanted_by`` is the whole phrase for what asked, not an id, because the two
+    documents name parts in places that are not alike: an expression design
+    wants one at a position, a deletion wants a published spacer for a gene or a
+    protospacer for a platform site, and calling any of those a position would
+    make the message wrong for two of them.
     """
 
-    def __init__(self, part_id: str, position_id: str) -> None:
+    def __init__(self, part_id: str, wanted_by: str) -> None:
         super().__init__(
-            f"position {position_id!r} wants part_id {part_id!r}, which the "
-            "library does not have; check library_version"
+            f"{wanted_by} wants part_id {part_id!r}, which the library does not "
+            "have; check library_version"
         )
         self.part_id = part_id
+        self.wanted_by = wanted_by
 
 
 def _sequence(
@@ -533,7 +600,7 @@ def _sequence(
     """
     if isinstance(source, LibrarySource):
         if source.part_id not in library:
-            raise UnknownPart(source.part_id, position_id)
+            raise UnknownPart(source.part_id, f"position {position_id!r}")
         return source.part_id, library[source.part_id]
 
     from io import StringIO
@@ -758,3 +825,224 @@ def plan_flow(
 
     spec, notes = from_flow(document, library=library, policy=policy, fill=fill)
     return plan(spec, sources=SourceResolver(), **plan_kwargs), notes
+
+
+def _cds_lengths(genome, locus_tags) -> Dict[str, int]:
+    """The spliced length of each wanted CDS, which is what a window is a
+    fraction of. ``len`` of a compound location is the sum of its parts, so an
+    intron-bearing gene measures as the finder reads it rather than as the
+    span it covers on the chromosome."""
+    wanted = set(locus_tags)
+    lengths: Dict[str, int] = {}
+    for feature in genome.features:
+        if feature.type != "CDS":
+            continue
+        tag = feature.qualifiers.get("locus_tag", [None])[0]
+        if tag in wanted and tag not in lengths:
+            lengths[tag] = len(feature.location)
+    return lengths
+
+
+def _library_guide(
+    part_id: str, locus_tag: str, library: Mapping[str, str], wanted_by: str
+) -> Guide:
+    """A spacer the user chose from the library, by its ``part_id``."""
+    if part_id not in library:
+        raise UnknownPart(part_id, wanted_by)
+    spacer = str(library[part_id]).strip().upper()
+    gc = sum(1 for base in spacer if base in "CG") / len(spacer) if spacer else 0.0
+    return Guide(locus_tag=locus_tag, spacer=spacer, source=part_id, gc=gc)
+
+
+def guides_for(
+    document: Union[FlowDocument, Mapping],
+    *,
+    library: Mapping[str, str],
+    genome=None,
+    cache_dir=None,
+) -> Tuple[Tuple[Guide, ...], Tuple[str, ...]]:
+    """A gene deletion document -> the spacers it asks for, and any notes.
+
+    The first half of designing a deletion: what to cut. Turning those guides
+    into cassettes, primers and a repair is the rest, and is not here yet.
+
+    ``library`` maps ``part_id`` to DNA, the same mapping :func:`from_flow`
+    takes, and is what a ``library_guides`` entry resolves through. ``genome``
+    is for tests and for a caller that already holds one; left out, it is
+    fetched from the accession the document carries, which is the arrangement
+    FLOW asked for -- its schema sends a reference and never a sequence.
+
+    Returns
+    -------
+    guides : tuple of Guide
+        Every gene's guides in the document's own gene order, each gene's own in
+        the order ``pick`` asked for.
+    notes : tuple of str
+        What the document said that the result does not show on its face: a gene
+        that could not fill its count, a library guide that filled a slot.
+
+    Raises
+    ------
+    UnplannedTask
+        The document is not a gene deletion.
+    UnhonouredSetting
+        It asks for a nuclease or a window this version would have to ignore.
+    UnknownPart
+        A ``library_guides`` or ``site_ids`` entry is not in ``library``.
+
+    Notes
+    -----
+    WHAT IS HONOURED, AND WHAT IS REFUSED. ``guide_filter`` goes through whole:
+    its four numbers are four of ``SgRNAargs``' own, under the same names, so
+    nothing is reinterpreted. ``guide_window`` is honoured as the fractions it
+    is, measured on the protospacer's start along the spliced CDS -- but
+    ``upstream_bp`` is refused, because the finder scans inside the CDS and
+    nothing upstream of it is ever a candidate, so a non-zero value could only
+    be ignored. ``pick`` chooses between the guides that survive: fewest
+    off-targets, or nearest the start of the gene.
+
+    ONE SCAN FOR EVERY GENE. ``find_off_target_hits`` counts seeds across the
+    whole genome and takes about as long as the rest of the work put together,
+    so every locus tag goes into one :class:`SgRNAargs` and the result is split
+    afterwards. Ten genes cost one scan rather than ten.
+    """
+    from teemi.design.crispr_cas import SgRNAargs, extract_sgRNAs, _nuclease_for
+
+    doc = (
+        document
+        if isinstance(document, FlowDocument)
+        else FlowDocument.model_validate(document)
+    )
+    if doc.task != "gene-deletion":
+        raise UnplannedTask(doc.task, doc.method)
+
+    target = doc.target
+    notes: list = []
+
+    # The diversify route designs nothing: a platform site is a curated
+    # protospacer, so its id IS the answer and no genome is needed to give it.
+    if target.route == "diversify":
+        guides = tuple(
+            _library_guide(site_id, site_id, library, f"site {site_id!r}")
+            for site_id in target.site_ids
+        )
+        if not guides:
+            notes.append("route 'diversify' with no site_ids: nothing to target")
+        return guides, tuple(notes)
+
+    if target.nuclease not in CAS_TYPE_BY_NUCLEASE:
+        raise UnhonouredSetting(
+            "nuclease",
+            f"{target.nuclease!r} has no parameters here; this version scans for "
+            f"{', '.join(sorted(CAS_TYPE_BY_NUCLEASE))}",
+        )
+    cas_type = CAS_TYPE_BY_NUCLEASE[target.nuclease]
+
+    window = target.guide_window
+    if window is not None and window.upstream_bp:
+        raise UnhonouredSetting(
+            "guide_window.upstream_bp",
+            f"{window.upstream_bp} bp upstream was asked for and the finder scans "
+            "inside the CDS only, so no candidate could ever lie there",
+        )
+
+    genes = [gene for gene in target.genes if gene.locus_tag]
+    if not genes:
+        return (), ("route 'gene' with no genes: nothing to target",)
+
+    # Each gene's own library guides fill slots in its count rather than adding
+    # to them, which is what FLOW's schema says of the field: a gene wanting two
+    # guides where one is published wants one designed.
+    chosen: Dict[str, list] = {}
+    wanted: Dict[str, int] = {}
+    asked: Dict[str, int] = {}
+    for gene in genes:
+        from_library = [
+            _library_guide(
+                part_id, gene.locus_tag, library, f"gene {gene.locus_tag!r}"
+            )
+            for part_id in gene.library_guides
+        ]
+        count = gene.sgrna_count if gene.sgrna_count is not None else 1
+        chosen[gene.locus_tag] = from_library
+        asked[gene.locus_tag] = count
+        wanted[gene.locus_tag] = max(count - len(from_library), 0)
+        if from_library:
+            notes.append(
+                f"{gene.locus_tag}: {len(from_library)} of {count} guides came from "
+                f"the library ({', '.join(gene.library_guides)})"
+            )
+
+    to_design = [tag for tag, number in wanted.items() if number]
+    if to_design:
+        if genome is None:
+            if doc.organism.genome is None:
+                raise UnhonouredSetting(
+                    "organism.genome",
+                    "a deletion is designed against the host sequence and the "
+                    "document carries no accession to fetch it by",
+                )
+            from teemi.design.fetch_sequences import genome_for
+
+            genome = genome_for(doc.organism.genome.accession, cache_dir)
+
+        hits = extract_sgRNAs(
+            SgRNAargs(
+                genome,
+                to_design,
+                cas_type=cas_type,
+                off_target_seed=target.guide_filter.off_target_seed,
+                off_target_upper=target.guide_filter.off_target_upper,
+                gc_lower=target.guide_filter.gc_lower,
+                gc_upper=target.guide_filter.gc_upper,
+            )
+        )
+        protospacer_len = _nuclease_for(cas_type).protospacer_len
+        lengths = _cds_lengths(genome, to_design)
+
+        for tag in to_design:
+            mine = hits[hits.locus_tag == tag].copy()
+            # Where the protospacer STARTS along the CDS, as a fraction of it.
+            # ``sgrna_loc`` is one past its end, in the coordinates the finder
+            # reads the CDS in, so the start is that less the spacer's length.
+            length = lengths.get(tag)
+            if length:
+                mine["along_gene"] = (mine.sgrna_loc - protospacer_len) / length
+                if window is not None:
+                    mine = mine[
+                        (mine.along_gene >= window.start) & (mine.along_gene <= window.to)
+                    ]
+            elif window is not None and (window.start, window.to) != (0.0, 1.0):
+                notes.append(
+                    f"{tag}: no CDS of that locus tag in the genome, so the guide "
+                    "window could not be applied"
+                )
+
+            if target.guide_filter.pick == "start-of-gene":
+                mine = mine.sort_values(by="sgrna_loc", ascending=True)
+            else:
+                mine = mine.sort_values(by="off_target_count", ascending=True)
+
+            for row in mine.head(wanted[tag]).itertuples():
+                chosen[tag].append(
+                    Guide(
+                        locus_tag=tag,
+                        spacer=row.sgrna,
+                        source="designed",
+                        gc=float(row.gc),
+                        pam=row.pam,
+                        location=int(row.sgrna_loc),
+                        strand=int(row.sgrna_strand),
+                        off_target_count=int(row.off_target_count),
+                    )
+                )
+            if len(chosen[tag]) < asked[tag]:
+                notes.append(
+                    f"{tag}: asked for {asked[tag]} guides and "
+                    f"{len(chosen[tag])} survived the filters"
+                )
+
+    return (
+        tuple(guide for gene in genes for guide in chosen[gene.locus_tag]),
+        tuple(notes),
+    )
