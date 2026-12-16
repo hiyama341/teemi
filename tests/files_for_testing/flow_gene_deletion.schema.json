@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lucaslevassor/FLOW/schemas/gene-deletion/1.0.json",
+  "title": "DTU Fungal SynBio Toolbox gene deletion design",
+  "description": "Every setting reachable in the app's gene-deletion flow, as the document the frontend sends the backend.\n\nA SECOND DOCUMENT KIND, WHICH IS THE POINT. A deletion has no ordered construct: nothing is arranged, because where the cut falls and what repairs it are consequences of the gene and the settings around it. Carrying it as a heterologous-expression document with `construct` made optional would make the root say nothing at all - a root that is positions-or-target says what each task is. This file is recommendation 3 in web/SPEC.md.\n\nWHAT IT REPLACES. Nothing yet. The app can build this document and cannot send it: teemi's FlowDocument is `task: heterologous-expression` only, so there is nowhere to send it rather than nothing to send. The schema is the authority and the mirror follows it - see scripts/check_teemi_contract.py - so this file is deliberately written first.\n\nWHAT THIS IS NOT. No primer-design policy beyond the parameters the Assembly parameters card collects, no reaction conditions, no guide-scoring weights beyond the filter the user set. Those belong to the backend's spec, which owns them and defaults every one. An absent field means 'not decided', never 'decided to be the default'.\n\nTHE GENOME IS A REFERENCE, NOT A SEQUENCE. `organism.genome` names the assembly and nothing more, as it does for heterologous expression. A deletion needs the actual sequence to find guides and arms in, which heterologous expression never did, so the backend has to resolve that accession. Where it resolves it from is the one question this contract leaves open and does not answer, because the app does not know.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "flow_schema_version",
+    "task",
+    "method",
+    "organism",
+    "target"
+  ],
+  "properties": {
+    "flow_schema_version": {
+      "const": "1.0",
+      "description": "The wire format's own version, shared with the heterologous-expression document. One format, two kinds."
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "A handle for the design. The app collects none today, so this is absent until it does."
+    },
+    "task": {
+      "const": "gene-deletion"
+    },
+    "method": {
+      "enum": [
+        "gd-user",
+        "gd-invivo",
+        "gd-multiplex"
+      ],
+      "description": "Task-namespaced, as workflow.ts mints them. The axis is how the gRNA plasmid is built, not how the deletion works: all three delete the same way. Only gd-multiplex changes what follows, since every guide rides one plasmid."
+    },
+    "organism": {
+      "$ref": "https://github.com/lucaslevassor/FLOW/schemas/heterologous-expression/1.0.json#/$defs/organism",
+      "description": "The same host definition as the other document kind, by reference rather than by copy: the list of hosts has one owner and a deletion is not the place for a second."
+    },
+    "target": {
+      "$ref": "#/$defs/target"
+    },
+    "assembly": {
+      "$ref": "https://github.com/lucaslevassor/FLOW/schemas/heterologous-expression/1.0.json#/$defs/assembly_settings",
+      "description": "The same primer-design block as the other document kind, by reference and not by copy. The Assembly parameters card renders on this route too - it sits outside the needsConstruct gate in App.tsx, and stepNumbers always numbers it - so a deletion already collects an overlap, a target Tm, a primer concentration, a polymerase and a minimum footprint, and the user can already change every one. Those are decisions, so they travel.\n\nWHICH Tm. This one is the assembly PCRs. `target.checking_primers.target_tm_c` is the colony checks, and the two differ on purpose - see the note in TargetGeneStep.tsx. Making them agree would invent a number neither library uses.\n\nTHE FRAGMENTS THEMSELVES ARE NOT HERE. What the in vivo route amplifies is standardised, the same cassette every time with the design's own protospacer in it, so it is a property of the method and teemi's to hold: the app sends `method` and teemi expands it. What varies is this block, which is why this block is what travels."
+    },
+    "design_count": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "What the app counted, sent so the backend can disagree out loud. Absent while the app sends none."
+    },
+    "library_version": {
+      "type": "string",
+      "description": "Which build of parts.json the part_ids in `library_guides` resolve against."
+    }
+  },
+  "$defs": {
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "route",
+        "nuclease",
+        "repair",
+        "guide_filter"
+      ],
+      "description": "The deletion itself: what to cut, what cuts it, and what repairs the break. Mirrors TargetSettings in web/src/target.ts, which is the only writer of any of it.",
+      "properties": {
+        "route": {
+          "enum": [
+            "gene",
+            "diversify"
+          ],
+          "description": "A named gene out of the host's own annotation, or a DIVERSIFY platform site. They are different targets, not two ways of naming one, so `genes` and `site_ids` belong to one route each."
+        },
+        "nuclease": {
+          "enum": [
+            "Cas9",
+            "Cpf1/Cas12a",
+            "MAD7"
+          ],
+          "description": "Spelled as the plasmid collection spells it - these are the strings in data/external/fungal/plasmids.csv, not a tidied vocabulary - so a document can be read against the collection without a translation table."
+        },
+        "plasmid_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The nuclease plasmid, by its name in the collection. Null is a real answer: the plasmid is chosen late and a document may legitimately not carry one."
+        },
+        "marker": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The selection marker, where the chosen plasmid leaves it open. Null means not decided."
+        },
+        "genes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/target_gene"
+          },
+          "description": "Route `gene` only. One entry per gene to delete; the order is the order they were added and carries no meaning."
+        },
+        "site_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Route `diversify` only. Platform site part_ids, which already name their own targeting sequences."
+        },
+        "repair": {
+          "$ref": "#/$defs/repair"
+        },
+        "guide_filter": {
+          "$ref": "#/$defs/guide_filter"
+        },
+        "guide_window": {
+          "$ref": "#/$defs/guide_window"
+        },
+        "checking_primers": {
+          "$ref": "#/$defs/checking_primers"
+        }
+      }
+    },
+    "target_gene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "locus_tag"
+      ],
+      "properties": {
+        "locus_tag": {
+          "type": "string",
+          "minLength": 1,
+          "description": "As the host's annotation writes it. Typed against a completion list of the assembly's own genes, so it is the annotation's string and not a gene name."
+        },
+        "sgrna_count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many guides to design against this gene. More guides is more chances and more plasmids; what that costs is on the procedure card."
+        },
+        "library_guides": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "part_ids of curated protospacers chosen for this gene instead of designed ones. A published guide that is known to work beats one scored this morning, and sending the id rather than the sequence keeps one owner for it."
+        }
+      }
+    },
+    "repair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "description": "How the break is repaired, which is a different question from how the plasmid is built.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "oligo",
+            "arms",
+            "none"
+          ],
+          "description": "A single-stranded oligo spanning the join, two PCR-amplified homology arms, or nothing - `none` is end joining doing it, which is a choice and not an omission."
+        },
+        "oligo_length_nt": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Kind `oligo`: the whole oligo, both halves together. Split evenly around the join."
+        },
+        "arm_length_bp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Kind `arms`: how much genome each arm reaches into."
+        }
+      }
+    },
+    "guide_filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "off_target_upper",
+        "off_target_seed",
+        "gc_lower",
+        "gc_upper",
+        "pick"
+      ],
+      "description": "Which candidate guides survive, and which of the survivors is taken. Every bound here is the user's: the backend defaults nothing in this block.",
+      "properties": {
+        "off_target_upper": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most off-target hits a guide may carry and still be offered."
+        },
+        "off_target_seed": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many bases of the seed region an off-target hit has to match on to count as one."
+        },
+        "gc_lower": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "A fraction, not a percentage."
+        },
+        "gc_upper": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pick": {
+          "enum": [
+            "fewest-off-targets",
+            "start-of-gene"
+          ],
+          "description": "Which survivor to take: the cleanest one anywhere in the gene, or the earliest one, which truncates the most protein if repair goes wrong."
+        }
+      }
+    },
+    "guide_window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "upstream_bp"
+      ],
+      "description": "Where in the gene a guide may land, as a fraction of the coding sequence, plus how far upstream of the start the window may reach. Shipped in the app unwired, on purpose - it has never travelled to a backend. Sending it is the decision it was waiting for: honour it, or the step that collects it comes out.",
+      "properties": {
+        "from": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "to": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "upstream_bp": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Bases before the start codon that still count as inside the window. Zero keeps the window inside the gene."
+        }
+      }
+    },
+    "checking_primers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "on"
+      ],
+      "description": "Primers for reading the edit afterwards, which is a separate design from the one that makes it.",
+      "properties": {
+        "on": {
+          "type": "boolean"
+        },
+        "flanking_bp": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How far outside the deleted region they sit, so the product length tells the two genotypes apart."
+        },
+        "target_tm_c": {
+          "type": "number",
+          "description": "The melting temperature they are designed to, in °C."
+        }
+      }
+    }
+  }
+}

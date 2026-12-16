@@ -14,9 +14,20 @@
 
 """FLOW's design document as the input, since it is what drives the app.
 
-:class:`FlowDocument` mirrors ``heterologous-expression.schema.json`` -- every
-field, every enum, every rule it states -- so a document the frontend sends is
-checked here and nothing downstream has to guess what it meant.
+:class:`FlowDocument` mirrors FLOW's design schemas -- every field, every enum,
+every rule they state -- so a document the frontend sends is checked here and
+nothing downstream has to guess what it meant.
+
+TWO SCHEMAS, ONE MODEL.  FLOW writes ``heterologous-expression.schema.json`` and
+``gene-deletion.schema.json`` as separate files, and they share only the header,
+the organism and the assembly settings: an expression design is a ``construct``
+of positions, a deletion is a ``target`` of genes and has no construct at all.
+One model rather than two because ``task`` is what tells them apart and the
+endpoint has to read either from the same body -- so ``construct`` and
+``target`` are both optional here, and ``_the_task_brings_its_own_half``
+enforces which one the task requires.  That is the same arrangement
+``_topology_matches_method`` already uses for the schema's ``allOf`` branches: a
+rule the schema states structurally, restated as a validator.
 
 COMPOSITION, NOT REPLACEMENT.  FLOW's schema says of itself:
 
@@ -51,8 +62,16 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from teemi.design.combinatorial.spec import DesignSpec, load_spec
 
 __all__ = [
+    "CheckingPrimers",
     "FlowDocument",
+    "GuideFilter",
+    "GuideWindow",
+    "METHODS_BY_TASK",
+    "Repair",
     "TRANSLATED_TYPES",
+    "Target",
+    "TargetGene",
+    "UnplannedTask",
     "UndecidedPosition",
     "UnknownPart",
     "from_flow",
@@ -84,6 +103,18 @@ TOPOLOGY_BY_METHOD = {
     # untailed, which on a two-block RoCi document would leave the plasmid backbone's
     # outer ends with no homology and nothing to close on.
     "he-roci": "circular",
+}
+
+#: The methods each task offers, which no single enum can express: FLOW states
+#: it by having two schema files, each with its own ``method`` enum, and a
+#: document naming the other task's method matches neither schema.
+METHODS_BY_TASK = {
+    "heterologous-expression": (
+        "he-invivo-plasmid",
+        "he-genomic-integration",
+        "he-roci",
+    ),
+    "gene-deletion": ("gd-user", "gd-invivo", "gd-multiplex"),
 }
 
 PartId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_]+$")]
@@ -222,21 +253,136 @@ class AssemblySettings(_Frozen):
     tune_overhangs: Optional[bool] = None
 
 
+# --------------------------------------------------------------------------- #
+# The deletion half: ``gene-deletion.schema.json``
+#
+# A deletion asks for a cut and a repair, not a construct, so none of these
+# composes with the models above.  What they have in common is the header: the
+# same ``flow_schema_version``, the same :class:`Organism`, the same
+# :class:`AssemblySettings`, which FLOW's deletion schema takes by ``$ref`` from
+# the expression one rather than restating.
+# --------------------------------------------------------------------------- #
+
+
+class GuideFilter(_Frozen):
+    """How the backend narrows the guides it finds.  streptocad's defaults.
+
+    Required in full rather than defaulted, because these are the numbers the
+    user is shown and may change: a default here would be a second opinion
+    about a value FLOW already sends.
+    """
+
+    off_target_upper: int = Field(ge=0)
+    off_target_seed: int = Field(ge=1)
+    gc_lower: float = Field(ge=0, le=1)
+    gc_upper: float = Field(ge=0, le=1)
+    pick: Literal["fewest-off-targets", "start-of-gene"]
+
+
+class GuideWindow(_Frozen):
+    """Where along the gene a guide may sit, as two fractions and an offset.
+
+    The wire name of the first field is ``from``, which is a Python keyword, so
+    the attribute is ``start`` -- the same split ``construct``/``positions``
+    already makes, and for the same reason.  Both names validate.
+    """
+
+    start: float = Field(alias="from", ge=0, le=1)
+    to: float = Field(ge=0, le=1)
+    upstream_bp: int = Field(ge=0)
+
+
+class CheckingPrimers(_Frozen):
+    """Primers to verify the deletion afterwards.  ``on`` is the whole of what
+    is required: the two numbers are FLOW's working values and absent means not
+    decided, as the schema says of every optional field."""
+
+    on: bool
+    flanking_bp: Optional[int] = Field(default=None, ge=1)
+    target_tm_c: Optional[float] = None
+
+
+class Repair(_Frozen):
+    """What is designed to repair the cut, if anything.
+
+    ``none`` is a real answer and not an absence of one, which is why ``kind``
+    is required and the two lengths are not: a document saying ``none`` carries
+    neither length and is complete.
+    """
+
+    kind: Literal["oligo", "arms", "none"]
+    oligo_length_nt: Optional[int] = Field(default=None, ge=2)
+    arm_length_bp: Optional[int] = Field(default=None, ge=1)
+
+
+class TargetGene(_Frozen):
+    """One gene to delete.
+
+    ``sgrna_count`` is a COUNT and ``library_guides`` is a list, and they are
+    not two ways of saying the same thing: the guides named here fill slots in
+    the count rather than adding to them, so a gene wanting two guides where one
+    is published wants one designed.  The count stays the total because the
+    total is what the backend is being asked for.
+
+    A ``library_guide`` is a plain string and not :data:`PartId`, because the
+    schema says ``string`` -- the pattern is the expression schema's rule for a
+    position's source, and restating it here would reject an id FLOW's own
+    schema accepts.
+    """
+
+    locus_tag: NonEmpty
+    sgrna_count: Optional[int] = Field(default=None, ge=1)
+    library_guides: Tuple[str, ...] = ()
+
+
+class Target(_Frozen):
+    """What to cut, with what, and what to put back.
+
+    ``genes`` and ``site_ids`` are both optional and ``route`` says which one
+    the document means: ``gene`` deletes the genes, ``diversify`` lands at
+    platform sites.  The schema does not require the matching list for either,
+    and neither does this -- an empty target is a design in progress, the same
+    way a position with no part chosen is.
+    """
+
+    route: Literal["gene", "diversify"]
+    nuclease: Literal["Cas9", "Cpf1/Cas12a", "MAD7"]
+    plasmid_id: Optional[str] = None
+    marker: Optional[str] = None
+    genes: Tuple[TargetGene, ...] = ()
+    site_ids: Tuple[str, ...] = ()
+    repair: Repair
+    guide_filter: GuideFilter
+    guide_window: Optional[GuideWindow] = None
+    checking_primers: Optional[CheckingPrimers] = None
+
+
 class FlowDocument(_Frozen):
-    """A whole FLOW heterologous-expression design, as the frontend sends it."""
+    """A whole FLOW design, as the frontend sends it: expression or deletion."""
 
     flow_schema_version: Literal["1.0"]
-    task: Literal["heterologous-expression"]
+    task: Literal["heterologous-expression", "gene-deletion"]
     method: Literal[
         "he-invivo-plasmid",
         "he-genomic-integration",
         "he-roci",
+        "gd-user",
+        "gd-invivo",
+        "gd-multiplex",
     ]
     organism: Organism
     #: The wire name is ``construct``; the attribute is ``positions`` because
     #: ``construct`` shadows a pydantic ``BaseModel`` member.  Both names
     #: validate, so a document is read exactly as FLOW writes it.
-    positions: Tuple[ConstructPart, ...] = Field(alias="construct", min_length=1)
+    #:
+    #: Optional because a deletion has no construct, NOT because an expression
+    #: design may omit it -- ``min_length`` still rejects an empty one, and
+    #: ``_the_task_brings_its_own_half`` requires it for the task that needs it.
+    positions: Optional[Tuple[ConstructPart, ...]] = Field(
+        default=None, alias="construct", min_length=1
+    )
+    #: The deletion half, absent on an expression design.
+    target: Optional[Target] = None
     name: Optional[str] = Field(default=None, max_length=200)
     topology: Optional[Literal["circular", "linear"]] = None
     oligos: Tuple[OligoPart, ...] = ()
@@ -245,9 +391,54 @@ class FlowDocument(_Frozen):
     library_version: Optional[str] = None
 
     @model_validator(mode="after")
+    def _the_method_belongs_to_the_task(self) -> "FlowDocument":
+        """FLOW says this by writing two schemas, each with its own enum."""
+        allowed = METHODS_BY_TASK[self.task]
+        if self.method not in allowed:
+            raise ValueError(
+                f"task {self.task!r} has methods {', '.join(allowed)}; the "
+                f"document says method {self.method!r}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_task_brings_its_own_half(self) -> "FlowDocument":
+        """``construct`` for an expression design, ``target`` for a deletion.
+
+        Each schema requires its own and forbids the other by having no
+        property for it at all under ``additionalProperties: false``, so
+        sending both is two documents in one envelope rather than a rich one.
+        """
+        needs, forbids = (
+            ("positions", "target")
+            if self.task == "heterologous-expression"
+            else ("target", "positions")
+        )
+        wire = {"positions": "construct", "target": "target"}
+        if getattr(self, needs) is None:
+            raise ValueError(f"task {self.task!r} requires {wire[needs]!r}")
+        if getattr(self, forbids) is not None:
+            raise ValueError(
+                f"task {self.task!r} has no {wire[forbids]!r}; that belongs to "
+                "the other task's document"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _topology_matches_method(self) -> "FlowDocument":
-        """The schema's ``allOf`` branches: the method pins the topology."""
-        expected = TOPOLOGY_BY_METHOD[self.method]
+        """The schema's ``allOf`` branches: the method pins the topology.
+
+        A deletion has no ``topology`` property at all, so the only thing to
+        check there is that the document did not send one.
+        """
+        expected = TOPOLOGY_BY_METHOD.get(self.method)
+        if expected is None:
+            if self.topology is not None:
+                raise ValueError(
+                    f"method {self.method!r} assembles no single molecule, so "
+                    f"topology {self.topology!r} says nothing"
+                )
+            return self
         if self.topology is not None and self.topology != expected:
             raise ValueError(
                 f"method {self.method!r} is {expected} but the document says "
@@ -263,7 +454,36 @@ class FlowDocument(_Frozen):
         backend to infer, but it is not a required field, so it is derived here
         when absent instead of guessed at later.
         """
+        if self.method not in TOPOLOGY_BY_METHOD:
+            raise ValueError(
+                f"method {self.method!r} has no single assembled molecule, so "
+                "it has no topology"
+            )
         return self.topology or TOPOLOGY_BY_METHOD[self.method]
+
+
+class UnplannedTask(NotImplementedError):
+    """A document this module can read and :func:`from_flow` cannot design.
+
+    The two halves of the contract moved apart on purpose.  Mirroring a schema
+    is reading; planning is a route through ``crispr_cas`` and
+    ``gibson_cloning`` that does not exist yet, and a deletion needs something
+    neither has: the genome itself.  FLOW sends an accession and nothing in
+    either repository turns one into a sequence.
+
+    So a deletion validates here and stops here, loudly and by name, rather
+    than reaching ``plan`` and failing somewhere that does not know what a task
+    is.
+    """
+
+    def __init__(self, task: str, method: str) -> None:
+        super().__init__(
+            f"task {task!r} (method {method!r}) is a document this version can "
+            f"validate but not design; only 'heterologous-expression' has a "
+            f"planner"
+        )
+        self.task = task
+        self.method = method
 
 
 class UndecidedPosition(ValueError):
@@ -354,6 +574,10 @@ def from_flow(
         if isinstance(document, FlowDocument)
         else FlowDocument.model_validate(document)
     )
+    # Read first, refuse second: a malformed deletion should still be named
+    # field by field by the mirror rather than dismissed for its task.
+    if doc.task != "heterologous-expression":
+        raise UnplannedTask(doc.task, doc.method)
     fill = dict(fill or {})
     policy = dict(policy or {})
     notes: list = []

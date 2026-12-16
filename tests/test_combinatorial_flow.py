@@ -30,6 +30,7 @@ from teemi.design.combinatorial.flow import (
     FlowDocument,
     UndecidedPosition,
     UnknownPart,
+    UnplannedTask,
     from_flow,
     plan_flow,
 )
@@ -38,6 +39,8 @@ from tests.combinatorial_netguard import no_network  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "files_for_testing"
 SCHEMA = FIXTURES / "flow_heterologous_expression.schema.json"
+DELETION_SCHEMA = FIXTURES / "flow_gene_deletion.schema.json"
+DELETION = FIXTURES / "flow_example_gene_deletion.json"
 PLASMID = FIXTURES / "flow_example_invivo_plasmid.json"
 INTEGRATION = FIXTURES / "flow_example_genomic_integration.json"
 ROCI = FIXTURES / "flow_example_roci.json"
@@ -144,6 +147,110 @@ def accepted_by_schema(raw: dict) -> bool:
     jsonschema = pytest.importorskip("jsonschema")
     validator = jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text()))
     return not list(validator.iter_errors(raw))
+
+
+def accepted_by_deletion_schema(raw: dict) -> bool:
+    """The deletion schema, with the expression schema it refers to registered.
+
+    FLOW's deletion schema takes ``organism`` and ``assembly_settings`` from the
+    expression one by ``$ref`` to its ``$id``, which is how the two stay one
+    definition rather than two that drift.  So validating it needs both files,
+    and the registry is where the second one is handed over.  Copying the
+    referenced blocks into this fixture instead would make it a thing somebody
+    has to maintain, which is the drift it exists to catch.
+    """
+    jsonschema = pytest.importorskip("jsonschema")
+    referencing = pytest.importorskip("referencing")
+    from referencing.jsonschema import DRAFT202012
+
+    expression = json.loads(SCHEMA.read_text())
+    registry = referencing.Registry().with_resource(
+        expression["$id"], DRAFT202012.create_resource(expression)
+    )
+    validator = jsonschema.Draft202012Validator(
+        json.loads(DELETION_SCHEMA.read_text()), registry=registry
+    )
+    return not list(validator.iter_errors(raw))
+
+
+#: The deletion document's own mutations.  Separate from ``CASES`` because
+#: almost none of them has a counterpart: a deletion has no construct, no
+#: positions, no oligos and no topology, so the rules worth bending are the ones
+#: around the target.
+DELETION_CASES = [
+    ("unchanged", None),
+    ("the other task's method", lambda d: d.update({"method": "he-roci"})),
+    ("a construct as well", lambda d: d.update({"construct": []})),
+    ("no target", lambda d: d.pop("target")),
+    ("no route", lambda d: d["target"].pop("route")),
+    ("a nuclease nobody has", lambda d: d["target"].update({"nuclease": "Cas3"})),
+    ("no repair", lambda d: d["target"].pop("repair")),
+    (
+        "a repair kind that is not one",
+        lambda d: d["target"]["repair"].update({"kind": "hope"}),
+    ),
+    ("no guide filter", lambda d: d["target"].pop("guide_filter")),
+    (
+        "a GC bound above one",
+        lambda d: d["target"]["guide_filter"].update({"gc_upper": 1.5}),
+    ),
+    (
+        "a window fraction above one",
+        lambda d: d["target"]["guide_window"].update({"to": 2}),
+    ),
+    (
+        "upstream_bp below zero",
+        lambda d: d["target"]["guide_window"].update({"upstream_bp": -1}),
+    ),
+    ("sgrna_count of zero", lambda d: d["target"]["genes"][0].update({"sgrna_count": 0})),
+    ("an empty locus tag", lambda d: d["target"]["genes"][0].update({"locus_tag": ""})),
+    (
+        "checking primers with no on",
+        lambda d: d["target"]["checking_primers"].pop("on"),
+    ),
+    ("a key the target does not define", lambda d: d["target"].update({"extra": 1})),
+]
+
+
+@pytest.mark.parametrize("label,mutate", DELETION_CASES, ids=[c[0] for c in DELETION_CASES])
+def test_the_deletion_mirror_and_its_schema_agree(label, mutate):
+    """Neither may accept what the other rejects, the deletion half."""
+    raw = mutated(DELETION, mutate)
+    by_schema = accepted_by_deletion_schema(raw)
+    by_mirror = accepted_by_mirror(raw)
+    assert by_mirror == by_schema, (
+        f"{label}: schema {'accepts' if by_schema else 'rejects'} but the "
+        f"mirror {'accepts' if by_mirror else 'rejects'}"
+    )
+
+
+def test_a_deletion_document_parses_whole():
+    """FLOW's own worked example, unmodified."""
+    doc = FlowDocument.model_validate(document(DELETION))
+    assert doc.task == "gene-deletion"
+    assert doc.positions is None
+    assert [gene.locus_tag for gene in doc.target.genes] == ["ANIA_06635", "ANIA_08209"]
+    assert doc.target.genes[1].library_guides == ("PS_ROCI_wA_2gRNA",)
+    # ``from`` is a keyword, so the attribute is ``start`` and the wire name is
+    # what the document actually carries.
+    assert (doc.target.guide_window.start, doc.target.guide_window.to) == (0.0, 1.0)
+
+
+def test_a_deletion_has_no_topology_to_resolve():
+    """``resolved_topology`` answers for a molecule, and a deletion assembles
+    no single one, so it raises rather than inventing ``circular``."""
+    doc = FlowDocument.model_validate(document(DELETION))
+    with pytest.raises(ValueError, match="no topology"):
+        doc.resolved_topology
+
+
+def test_a_deletion_validates_and_then_refuses_to_be_designed(library):
+    """The two halves of the contract moved apart on purpose: this version can
+    read a deletion and has no planner for one, and says which by name."""
+    with pytest.raises(UnplannedTask) as refused:
+        from_flow(document(DELETION), library=library)
+    assert refused.value.task == "gene-deletion"
+    assert refused.value.method == "gd-user"
 
 
 @pytest.mark.parametrize(
