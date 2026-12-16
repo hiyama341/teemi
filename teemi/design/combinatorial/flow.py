@@ -55,27 +55,40 @@ schema is explicit that the sequence comes from the id and never from the name
 
 from __future__ import annotations
 
-from typing import Annotated, Dict, Literal, Mapping, NamedTuple, Optional, Tuple, Union
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from teemi.design.combinatorial.spec import DesignSpec, load_spec
 
 __all__ = [
+    "Arm",
     "CAS_TYPE_BY_NUCLEASE",
     "CheckingPrimers",
     "Guide",
+    "RepairTemplate",
     "FlowDocument",
     "GuideFilter",
     "GuideWindow",
     "METHODS_BY_TASK",
-    "Repair",
+    "RepairTemplate",
     "TRANSLATED_TYPES",
     "Target",
     "TargetGene",
     "UnhonouredSetting",
     "UnplannedTask",
     "guides_for",
+    "repairs_for",
     "UndecidedPosition",
     "UnknownPart",
     "from_flow",
@@ -520,6 +533,43 @@ class Guide(NamedTuple):
     location: Optional[int] = None
     strand: Optional[int] = None
     off_target_count: Optional[int] = None
+
+
+class Arm(NamedTuple):
+    """One PCR-amplified homology arm, with the primers that make it.
+
+    ``start`` and ``end`` are where it sits on the genome it was read from, so
+    an arm can be checked against the assembly rather than taken on trust.
+    """
+
+    name: str
+    amplicon: Any
+    forward: Any
+    reverse: Any
+    tm_forward: float
+    tm_reverse: float
+    start: int
+    end: int
+
+
+class RepairTemplate(NamedTuple):
+    """What is put back after the cut, for one gene.
+
+    Named for the DNA rather than the setting: :class:`Repair` above is the
+    document's own block, three fields the user chose, and this is what those
+    three turn into.
+
+    Exactly one of ``oligo`` and ``arms`` is set, and ``kind`` says which --
+    ``none`` sets neither, because FLOW's schema is explicit that it is "end
+    joining doing it, which is a choice and not an omission" and therefore
+    something to report rather than an absence to skip.
+    """
+
+    locus_tag: str
+    kind: Literal["oligo", "arms", "none"]
+    oligo: Optional[str] = None
+    oligo_name: Optional[str] = None
+    arms: Optional[Tuple[Arm, Arm]] = None
 
 
 class UnplannedTask(NotImplementedError):
@@ -976,15 +1026,7 @@ def guides_for(
     to_design = [tag for tag, number in wanted.items() if number]
     if to_design:
         if genome is None:
-            if doc.organism.genome is None:
-                raise UnhonouredSetting(
-                    "organism.genome",
-                    "a deletion is designed against the host sequence and the "
-                    "document carries no accession to fetch it by",
-                )
-            from teemi.design.fetch_sequences import genome_for
-
-            genome = genome_for(doc.organism.genome.accession, cache_dir)
+            genome = _genome_of(doc, cache_dir)
 
         hits = extract_sgRNAs(
             SgRNAargs(
@@ -1046,3 +1088,209 @@ def guides_for(
         tuple(guide for gene in genes for guide in chosen[gene.locus_tag]),
         tuple(notes),
     )
+
+
+def _genome_of(document: FlowDocument, cache_dir=None):
+    """The host sequence a deletion is designed against, fetched if need be."""
+    if document.organism.genome is None:
+        raise UnhonouredSetting(
+            "organism.genome",
+            "a deletion is designed against the host sequence and the document "
+            "carries no accession to fetch it by",
+        )
+    from teemi.design.fetch_sequences import genome_for
+
+    return genome_for(document.organism.genome.accession, cache_dir)
+
+
+def repairs_for(
+    document: Union[FlowDocument, Mapping],
+    *,
+    genome=None,
+    cache_dir=None,
+    offline: bool = True,
+) -> Tuple[Tuple[RepairTemplate, ...], Tuple[str, ...]]:
+    """A gene deletion document -> what is put back after the cut.
+
+    The other half of :func:`guides_for`, and the schema keeps them apart on
+    purpose: "How the break is repaired, which is a different question from how
+    the plasmid is built." One repair per GENE, not per guide -- FLOW says of
+    ``sgrna_count`` that "more guides is more chances and more plasmids", so
+    three guides against one gene are three attempts at the same deletion and
+    share the one template.
+
+    Parameters
+    ----------
+    genome : Dseqrecord, optional
+        The host. Left out, it is fetched from the document's accession, which
+        ``kind: "none"`` and the diversify route never need.
+    offline : bool, optional
+        Default ``True``: primer melting temperatures come from
+        :func:`~teemi.design.combinatorial.tm.local_tm`, at the reaction's own
+        salts, and nothing is asked of NEB. Pass ``False`` for NEB's answer and
+        a network request per primer.
+
+    Returns
+    -------
+    repairs : tuple of RepairTemplate
+        One per gene, in the document's gene order.
+    notes : tuple of str
+        What the document asked that the result does not show on its face.
+
+    Raises
+    ------
+    UnhonouredSetting
+        A repair kind with no length to build it to, or no genome to read.
+
+    Notes
+    -----
+    BOTH CONVENTIONS ARE THE SCHEMA'S OWN, not a reading of it. Of
+    ``oligo_length_nt`` it says "the whole oligo, both halves together. Split
+    evenly around the join", and of ``arm_length_bp`` "how much genome each arm
+    reaches into". So an oligo is ``oligo_length_nt // 2`` either side of the
+    join and an arm is ``arm_length_bp`` of genome, and in both cases what is
+    removed is the whole CDS: the task's own blurb is "Remove a gene from the
+    host genome", and the arms flank the gene rather than the cut.
+
+    An odd ``oligo_length_nt`` cannot be split evenly, so it is rounded down by
+    one base and noted. That is reported rather than refused because the result
+    is still the oligo that was asked for to within a base, where a widened
+    window or a substituted nuclease would be a different answer altogether.
+
+    ON A CONCATENATED GENOME, an arm reaching past the end of its own contig
+    reads into the next one. :func:`~teemi.design.fetch_sequences.genome_for`
+    joins the chromosomes, so a gene within ``arm_length_bp`` of a contig edge
+    takes an arm that is partly somebody else's sequence. The slice is clamped
+    at the genome's two ends and nowhere in between, which is the one place this
+    is worth knowing before trusting an arm near a scaffold boundary.
+    """
+    from teemi.design.combinatorial.tm import local_tm
+
+    doc = (
+        document
+        if isinstance(document, FlowDocument)
+        else FlowDocument.model_validate(document)
+    )
+    if doc.task != "gene-deletion":
+        raise UnplannedTask(doc.task, doc.method)
+
+    target = doc.target
+    notes: list = []
+
+    if target.route == "diversify":
+        return (), ("route 'diversify' lands cargo at a site and deletes nothing",)
+
+    genes = [gene for gene in target.genes if gene.locus_tag]
+    if not genes:
+        return (), ("route 'gene' with no genes: nothing to repair",)
+    tags = [gene.locus_tag for gene in genes]
+
+    if target.repair.kind == "none":
+        return (
+            tuple(RepairTemplate(locus_tag=tag, kind="none") for tag in tags),
+            ("repair 'none': the break is left to end joining, as asked",),
+        )
+
+    if genome is None:
+        genome = _genome_of(doc, cache_dir)
+
+    if target.repair.kind == "oligo":
+        length = target.repair.oligo_length_nt
+        if length is None:
+            raise UnhonouredSetting(
+                "repair.oligo_length_nt",
+                "kind 'oligo' was asked for with no length, and an oligo of "
+                "undecided length cannot be ordered",
+            )
+        half = length // 2
+        if length % 2:
+            notes.append(
+                f"repair.oligo_length_nt {length} is odd and the schema splits "
+                f"it evenly, so each oligo is {half * 2} nt"
+            )
+        from teemi.design.gibson_cloning import extract_locus_tag_homology_arms
+
+        frame = extract_locus_tag_homology_arms(genome, tags, arm_length=half)
+        by_tag = (
+            {row.locus_tag: row for row in frame.itertuples()}
+            if not frame.empty
+            else {}
+        )
+        repairs = []
+        for tag in tags:
+            row = by_tag.get(tag)
+            if row is None:
+                notes.append(f"{tag}: no CDS of that locus tag in the genome")
+                continue
+            if len(row.repair_oligo) != half * 2:
+                notes.append(
+                    f"{tag}: the gene lies within {half} bp of the end of the "
+                    f"sequence, so its oligo is {len(row.repair_oligo)} nt"
+                )
+            repairs.append(
+                RepairTemplate(
+                    locus_tag=tag,
+                    kind="oligo",
+                    oligo=row.repair_oligo,
+                    oligo_name=row.repair_oligo_name,
+                )
+            )
+        return tuple(repairs), tuple(notes)
+
+    # kind == "arms"
+    length = target.repair.arm_length_bp
+    if length is None:
+        raise UnhonouredSetting(
+            "repair.arm_length_bp",
+            "kind 'arms' was asked for with no length, and an arm of undecided "
+            "length cannot be amplified",
+        )
+    from teemi.build.PCR import primer_tm_neb
+    from teemi.design.gibson_cloning import find_up_dw_repair_templates
+
+    def celsius(seq: str) -> float:
+        return local_tm(str(seq)).celsius
+
+    found = find_up_dw_repair_templates(
+        genome,
+        tags,
+        target_tm=int(doc.assembly.target_tm_c or 65),
+        primer_calc_function=celsius if offline else primer_tm_neb,
+        arm_length_bp=length,
+    )
+    by_tag = {record["name"]: record for record in found}
+    repairs = []
+    for tag in tags:
+        record = by_tag.get(tag)
+        if record is None:
+            notes.append(f"{tag}: no CDS of that locus tag in the genome")
+            continue
+        repairs.append(
+            RepairTemplate(
+                locus_tag=tag,
+                kind="arms",
+                arms=(
+                    Arm(
+                        name=f"{tag}_UP{length}",
+                        amplicon=record["up_repair"],
+                        forward=record["up_forwar_p"],
+                        reverse=record["up_reverse_p"],
+                        tm_forward=record["tm_up_forwar_p"],
+                        tm_reverse=record["tm_up_reverse_p"],
+                        start=record["location_up_start"],
+                        end=record["location_up_end"],
+                    ),
+                    Arm(
+                        name=f"{tag}_DW{length}",
+                        amplicon=record["dw_repair"],
+                        forward=record["dw_forwar_p"],
+                        reverse=record["dw_reverse_p"],
+                        tm_forward=record["tm_dw_forwar_p"],
+                        tm_reverse=record["tm_dw_reverse_p"],
+                        start=record["location_dw_start"],
+                        end=record["location_dw_end"],
+                    ),
+                ),
+            )
+        )
+    return tuple(repairs), tuple(notes)

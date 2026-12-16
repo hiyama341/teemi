@@ -32,9 +32,10 @@ from teemi.design.combinatorial.flow import (
     UnhonouredSetting,
     UnknownPart,
     UnplannedTask,
-    guides_for,
     from_flow,
+    guides_for,
     plan_flow,
+    repairs_for,
 )
 
 from tests.combinatorial_netguard import no_network  # noqa: F401
@@ -1122,3 +1123,188 @@ def test_the_filter_numbers_are_the_documents_own():
     assert strict, "no guide passed the tighter bound, so this checks nothing"
     assert len(strict) < len(loose)
     assert all(0.55 <= g.gc <= 0.8 for g in strict)
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> what is put back after the cut
+#
+# ``no_network`` is autouse for this whole module, so every arms test below is
+# also the proof that ``offline=True`` asks NEB nothing: a request would fail the
+# test rather than slow it down.
+# --------------------------------------------------------------------------- #
+
+#: Flanks with sequence in them rather than a run of one base, because an arm
+#: and an oligo are both read out of the flanks and a poly-A primer designs to
+#: no sensible Tm.
+UPSTREAM = (
+    "TTGCAGAATCCGAATGCCTAGGTCTAAACGTTGATCCAGTTCGAATCGGACTTAGCCATTGACGTAAC"
+    "GGATCTTACCGAGTGCATTGCAAGTCCTAGATCGGATTACCGTAAGCTTGCAAGTCCGATTACGGTAA"
+    "CGTTAGCCATGCAATCGGATCTTACCGAGTGCATTGCAAGTCCTAGATCGGCATTACCGTAAGCTTGC"
+)
+DOWNSTREAM = (
+    "ACCGTTAGCATCGGAATCCTAGCAAGTTGCCATTACGGATCCGAATGCATTGCAAGTCCTAGCATCGG"
+    "ATTACCGTAAGCTTGCAAGTCCGATTACGGTAACGTTAGCCATGCAATCGGATCTTACCGAGTGCATT"
+    "GCAAGTCCTAGATCGGCATTACCGTAAGCTTGCTAGCAATCCGAATGCCTAGGTCTAAACGTTGATCC"
+)
+
+
+def _repair_genome(*tags):
+    """A genome with real flanks either side of each CDS."""
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from pydna.dseqrecord import Dseqrecord
+
+    sequence, features = "", []
+    for tag in tags:
+        sequence += UPSTREAM
+        features.append(
+            SeqFeature(
+                FeatureLocation(len(sequence), len(sequence) + len(CDS), strand=1),
+                type="CDS",
+                qualifiers={"locus_tag": [tag]},
+            )
+        )
+        sequence += CDS + DOWNSTREAM
+    genome = Dseqrecord(sequence)
+    genome.features = features
+    return genome
+
+
+def test_a_repair_of_none_is_reported_and_needs_no_genome():
+    """FLOW's schema: "`none` is end joining doing it, which is a choice and not
+    an omission" -- so it comes back said rather than left out."""
+    repairs, notes = repairs_for(_deletion(repair={"kind": "none"}))
+    assert [(r.locus_tag, r.kind) for r in repairs] == [("T_0001", "none")]
+    assert (repairs[0].oligo, repairs[0].arms) == (None, None)
+    assert any("end joining" in note for note in notes)
+
+
+def test_an_oligo_is_split_evenly_around_the_join():
+    """The two halves are the genome either side of the CDS, which is what
+    deleting the whole gene means."""
+    repairs, _ = repairs_for(
+        _deletion(repair={"kind": "oligo", "oligo_length_nt": 90}),
+        genome=_repair_genome("T_0001"),
+    )
+    oligo = repairs[0].oligo
+    assert len(oligo) == 90
+    assert oligo[:45] == UPSTREAM[-45:]
+    assert oligo[45:] == DOWNSTREAM[:45]
+    assert repairs[0].arms is None
+
+
+def test_an_odd_oligo_length_is_rounded_down_and_said_so():
+    repairs, notes = repairs_for(
+        _deletion(repair={"kind": "oligo", "oligo_length_nt": 91}),
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(repairs[0].oligo) == 90
+    assert any("odd" in note for note in notes)
+
+
+def test_the_arms_flank_the_gene_rather_than_the_cut():
+    """UP ends where the CDS starts and DW begins where it ends, so what
+    recombines them together removes the whole of it."""
+    genome = _repair_genome("T_0001")
+    cds_start, cds_end = len(UPSTREAM), len(UPSTREAM) + len(CDS)
+    repairs, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 150}), genome=genome
+    )
+    up, dw = repairs[0].arms
+    assert (up.start, up.end) == (cds_start - 150, cds_start)
+    assert (dw.start, dw.end) == (cds_end, cds_end + 150)
+    assert len(up.amplicon) == len(dw.amplicon) == 150
+    assert str(up.amplicon.seq) == UPSTREAM[-150:]
+    assert str(dw.amplicon.seq) == DOWNSTREAM[:150]
+    assert repairs[0].oligo is None
+
+
+def test_each_arm_comes_with_the_primers_that_make_it():
+    repairs, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 150}),
+        genome=_repair_genome("T_0001"),
+    )
+    for arm in repairs[0].arms:
+        assert str(arm.forward.seq) and str(arm.reverse.seq)
+        # Primers of an amplicon anneal at its two ends.
+        assert str(arm.amplicon.seq).startswith(str(arm.forward.seq))
+        assert arm.tm_forward > 0 and arm.tm_reverse > 0
+
+
+def test_the_arm_length_is_the_documents_and_not_a_default():
+    genome = _repair_genome("T_0001")
+    short, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 100}), genome=genome
+    )
+    longer, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 200}), genome=genome
+    )
+    assert len(short[0].arms[0].amplicon) == 100
+    assert len(longer[0].arms[0].amplicon) == 200
+
+
+@pytest.mark.parametrize(
+    "repair,setting",
+    [
+        ({"kind": "arms"}, "repair.arm_length_bp"),
+        ({"kind": "oligo"}, "repair.oligo_length_nt"),
+    ],
+)
+def test_a_repair_with_no_length_cannot_be_built(repair, setting):
+    with pytest.raises(UnhonouredSetting) as refused:
+        repairs_for(_deletion(repair=repair), genome=_repair_genome("T_0001"))
+    assert refused.value.setting == setting
+
+
+def test_one_repair_per_gene_however_many_guides_it_asks_for():
+    """FLOW says of sgrna_count that more guides is more chances and more
+    plasmids: three guides against one gene are three attempts at the same
+    deletion and share the one template."""
+    repairs, _ = repairs_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "arms", "arm_length_bp": 150},
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(repairs) == 1
+
+
+def test_the_genes_are_repaired_in_the_order_the_document_lists_them():
+    repairs, _ = repairs_for(
+        _deletion(
+            genes=[
+                {"locus_tag": "T_0002", "sgrna_count": 1},
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+            ],
+            repair={"kind": "oligo", "oligo_length_nt": 60},
+        ),
+        genome=_repair_genome("T_0001", "T_0002"),
+    )
+    assert [r.locus_tag for r in repairs] == ["T_0002", "T_0001"]
+
+
+def test_a_locus_tag_the_genome_does_not_have_is_named_not_skipped_silently():
+    repairs, notes = repairs_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0404", "sgrna_count": 1}],
+            repair={"kind": "oligo", "oligo_length_nt": 60},
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert repairs == ()
+    assert any("T_0404" in note for note in notes)
+
+
+def test_the_diversify_route_repairs_nothing():
+    repairs, notes = repairs_for(
+        _deletion(
+            route="diversify", site_ids=["PS_SITE_1"], genes=[], repair={"kind": "none"}
+        )
+    )
+    assert repairs == ()
+    assert any("deletes nothing" in note for note in notes)
+
+
+def test_an_expression_document_has_nothing_to_repair():
+    with pytest.raises(UnplannedTask):
+        repairs_for(document(PLASMID))

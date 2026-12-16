@@ -28,6 +28,7 @@ def find_up_dw_repair_templates(
     repair_templates: List[str],
     target_tm: int = 65,
     primer_calc_function: callable = primer_tm_neb,
+    arm_length_bp: int = 1000,
 ) -> List[dict]:
     """
     Find repair templates upstream and downstream of coding sequences in a genome.
@@ -42,6 +43,11 @@ def find_up_dw_repair_templates(
         The target melting temperature for the PCR primers. Default is 65°C.
     primer_calc_function : callable, optional
         A function to calculate the melting temperature of primers. Default is the NEB formula.
+    arm_length_bp : int, optional
+        How far into the genome each arm reaches, in base pairs. Default is 1000,
+        which is what this function used to fetch unconditionally -- its own
+        comments said 500, and the number is a parameter now because a caller
+        with a document that states an arm length had no way to say so.
 
     Returns
     -------
@@ -73,10 +79,18 @@ def find_up_dw_repair_templates(
                 start_location = int(feature.location.start)
                 end_location = int(feature.location.end)
 
-                # Fetch 500 upstream to start + end to 500 downstream
+                # Clamped at both ends: a gene within an arm's length of the
+                # start would otherwise slice from a negative index, which in
+                # Python reads from the far end of the genome and returns
+                # sequence from somewhere else entirely without failing.
+                up_start = max(0, start_location - arm_length_bp)
+                dw_end = min(len(genome.seq), end_location + arm_length_bp)
+
+                # Upstream of the CDS, and downstream of it: the arms flank the
+                # gene, so what recombines them together deletes the whole of it.
                 repair_up = primer_design(
                     Dseqrecord(
-                        str(genome.seq[start_location - 1000 : start_location]),
+                        str(genome.seq[up_start:start_location]),
                         name=f"Repair_Template_UPSTREAM{feature.qualifiers['locus_tag'][0]}",
                     ),
                     target_tm=target_tm,
@@ -86,7 +100,7 @@ def find_up_dw_repair_templates(
                 # Fetch 500 downstream to start + end to 500 downstream
                 repair_dw = primer_design(
                     Dseqrecord(
-                        str(genome.seq[end_location : end_location + 1000]),
+                        str(genome.seq[end_location:dw_end]),
                         name=f"Repair_Template_Downstream{feature.qualifiers['locus_tag'][0]}",
                     ),
                     target_tm=target_tm,
@@ -105,9 +119,8 @@ def find_up_dw_repair_templates(
                     "tm_up_reverse_p": primer_calc_function(
                         str(repair_up.reverse_primer.seq)
                     ),
-                    "location_up_start": start_location - 1000,
+                    "location_up_start": up_start,
                     "location_up_end": start_location,
-                    ""
                     # dw repair
                     "dw_repair": repair_dw,
                     "dw_forwar_p": repair_dw.forward_primer,
@@ -119,7 +132,7 @@ def find_up_dw_repair_templates(
                         str(repair_dw.reverse_primer.seq)
                     ),
                     "location_dw_start": end_location,
-                    "location_dw_end": end_location + 1000,
+                    "location_dw_end": dw_end,
                 }
 
                 repair_DNA_templates.append(record)
