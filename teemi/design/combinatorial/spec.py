@@ -327,7 +327,12 @@ class Constraints(_Frozen):
     The ``*_dg`` floors and ``*_tm`` ceilings are primer3 numbers for the
     **complete** primer including its tail, in kcal/mol (primer3 reports ΔG in
     cal/mol; the conversion happens once, at that boundary).  More positive ΔG is
-    better.  :attr:`three_prime_dimer_dg_min` is primer3's ``calc_end_stability``
+    better.  The two dimer floors are IDT's published figure for the
+    OligoAnalyzer tool -- "the ΔG value be more than -9 for self-dimers and
+    hetero-dimers" -- and :attr:`hairpin_dg_min` did not move with them because
+    that page gives hairpins a Tm rule and no ΔG number at all, which
+    :attr:`structure_tm_margin_c` is already the bound for.
+    :attr:`three_prime_dimer_dg_min` is primer3's ``calc_end_stability``
     and is not nested with :attr:`heterodimer_dg_min`: a duplex that occludes the
     3' end is the one a polymerase extends into a primer dimer, and the two are
     scored under different alignment rules.
@@ -344,8 +349,8 @@ class Constraints(_Frozen):
     footprint_tm_window: TmWindow = TmWindow(min=52.0, max=72.0)
     pair_tm_delta_max: float = Field(default=4.0, ge=0.0, le=40.0)
     hairpin_dg_min: float = Field(default=-6.0, le=0.0)
-    homodimer_dg_min: float = Field(default=-6.0, le=0.0)
-    heterodimer_dg_min: float = Field(default=-6.0, le=0.0)
+    homodimer_dg_min: float = Field(default=-9.0, le=0.0)
+    heterodimer_dg_min: float = Field(default=-9.0, le=0.0)
     three_prime_dimer_dg_min: float = Field(default=-9.0, le=0.0)
     in_tail_max_bp: Optional[int] = Field(default=None, ge=0)
     """An EXTRA cap on what may ride in the primer tails; ``None`` for none.

@@ -143,7 +143,7 @@ __all__ = [
 CLAMP_NT = 60
 
 #: primer3 reports dG and dH in cal/mol; every constraint is in kcal/mol.  An
-#: off-by-1000 here leaves the -6.0 floor either inert or impossible and looks
+#: off-by-1000 here leaves the ΔG floors either inert or impossible and looks
 #: plausible either way, so the conversion happens exactly once per primer3
 #: call, at that boundary.
 CAL_PER_KCAL = 1000.0
@@ -184,7 +184,7 @@ def folded_fraction(dh: float, ds: float, celsius: float) -> float:
 
 
 #: The temperature primer3 evaluates dG at.  primer3's own default, kept because
-#: the -6.0 kcal/mol floors were set against numbers measured at it.
+#: the kcal/mol ΔG floors were set against numbers measured at it.
 PRIMER3_TEMP_C = 37.0
 
 #: No ceiling.  Only for a pair whose annealing region is not known, which the

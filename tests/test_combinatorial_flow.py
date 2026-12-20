@@ -342,7 +342,7 @@ def test_the_document_supplies_the_design_and_policy_the_bounds(library):
     assert [p.id for p in spec.positions][:2] == ["pos1", "pos2"]
 
     # Defaulted by the backend, because FLOW never sends them.
-    assert spec.constraints.homodimer_dg_min == -6.0
+    assert spec.constraints.homodimer_dg_min == -9.0
     assert spec.constraints.primer_len_max == 60
     assert spec.objective.price_per_base > 0
 

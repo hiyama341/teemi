@@ -68,6 +68,28 @@ def result():
 
 
 @pytest.fixture(scope="module")
+def breached_result():
+    """``result``, but with the homodimer floor back at the -6.0 it used to be.
+
+    This library's two terminal homodimers are -8.07 (``tADH1_rv``) and -6.31
+    (``tCYC1_rv``) kcal/mol, so IDT's -9 passes both and the default floor
+    reports neither.  What the two tests below are about is the REPORTING --
+    that an untailed terminal primer is checked at all, and that a breach no
+    split could have avoided comes back as a warning rather than an error --
+    so the floor is pinned where the breach exists rather than the tests being
+    dropped with the number they happened to be written against.
+    """
+    spec = copy.deepcopy(raw(SPEC_B))
+    spec.setdefault("constraints", {})["homodimer_dg_min"] = -6.0
+    return plan(
+        spec,
+        sources=SourceResolver(base_dir=REPO),
+        offline=True,
+        include_designs=True,
+    )
+
+
+@pytest.fixture(scope="module")
 def circular_result():
     return plan(raw(CIRCULAR), sources=SourceResolver(base_dir=REPO), offline=True)
 
@@ -386,16 +408,16 @@ def test_a_breach_is_reported_against_the_junction_whose_split_caused_it(
         assert diagnostic.junction_id in {j.id for j in circular_result.junctions}
 
 
-def test_an_untailed_terminal_primer_is_checked_too(result):
+def test_an_untailed_terminal_primer_is_checked_too(breached_result):
     """A linear design's two end primers are bare footprints that no junction
     produced, so nothing else would check their length or structure."""
     flagged = {
         d.message
-        for d in result.diagnostics
+        for d in breached_result.diagnostics
         if d.code == "homodimer_dg_min" and d.part_id == "tADH1"
     }
-    assert flagged, "tADH1's untailed reverse primer breaches the -6.0 floor"
-    terminal = next(p for p in result.primers if p.id == "tADH1_rv")
+    assert flagged, "tADH1's untailed reverse primer breaches the pinned floor"
+    terminal = next(p for p in breached_result.primers if p.id == "tADH1_rv")
     assert terminal.violations
     assert terminal.sequence == terminal.footprint
 
@@ -1185,19 +1207,19 @@ def test_no_bound_is_ever_checked_against_another_engines_number(offline, monkey
 # --------------------------------------------------------------------------- #
 
 
-def test_a_breach_no_option_avoids_is_a_warning_not_an_error(result):
+def test_a_breach_no_option_avoids_is_a_warning_not_an_error(breached_result):
     """An optimal design must not report itself infeasible.
 
     ``tADH1``'s reverse primer is the terminator's own 3' end: ``GCATGC`` is
     self-complementary and sits inside every footprint length, there is no 5'
     tail at a terminal end to re-split, and trimming a genetic part is not
-    allowed.  The -6.0 floor is still breached and still shown; what changed is
+    allowed.  The floor is still breached and still shown; what changed is
     that it no longer blocks, because no input could have done better.
     """
-    assert result.feasible is True
-    assert result.errors == ()
+    assert breached_result.feasible is True
+    assert breached_result.errors == ()
 
-    warnings = [d for d in result.diagnostics if d.severity == "warning"]
+    warnings = [d for d in breached_result.diagnostics if d.severity == "warning"]
     assert warnings, "the two terminal homodimers still have to be reported"
     for diagnostic in warnings:
         assert diagnostic.code in STRUCTURE_BOUNDS
@@ -1217,11 +1239,14 @@ def test_a_breach_no_option_avoids_is_a_warning_not_an_error(result):
     # Still visible in both tables.  ``flag_severity`` is gone from them: with
     # one blocking bound it was readable off ``flagged_by``, and it said
     # "warning" on every row that had anything at all.
-    for frame in (primer_dataframe(result), pcr_dataframe(result)):
+    for frame in (
+        primer_dataframe(breached_result),
+        pcr_dataframe(breached_result),
+    ):
         flagged = frame[frame["flagged_by"] != ""]
         assert not flagged.empty
         assert "flag_severity" not in frame.columns
-    assert {d.severity for d in result.diagnostics} == {"warning"}
+    assert {d.severity for d in breached_result.diagnostics} == {"warning"}
 
 
 def test_the_message_says_whether_another_split_would_have_helped():
