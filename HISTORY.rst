@@ -114,6 +114,11 @@ History
   from the same ``gc_fraction`` the check calls, so the column and the flag
   cannot disagree about one sequence. Three decimals, because a count is not a
   prediction but a 60-mer's GC still steps by 1/60.
+- The bundle writes the order for 384-well plates too, as
+  ``02_primers/oligo_order_idt_plate384.xlsx`` beside the 96-well workbook: the
+  same oligos in the same order, filled down sixteen rows instead of eight.
+  ``idt.PLATE_384`` is the shape, for ``plate_frames``, ``plate_count`` and
+  ``well_positions``. ``build_summary`` states IDT's floor of 96 oligos for it.
 - An uploaded part is called by the name on its record. ``_sequence`` threw the
   record id away, so a part uploaded as ``KP2612_004875`` was called
   ``pos3_part`` in every primer and PCR row. ``_uploaded_id`` vets it, because a

@@ -193,6 +193,10 @@ BUNDLE_ORDER = (
                 "or upload this; one worksheet per 96-well plate, wells filled "
                 "down the columns (Sequence is 5'-3')",
             ),
+            (
+                "/oligo_order_idt_plate384.xlsx",
+                "the same, laid out on 384-well plates (Sequence is 5'-3')",
+            ),
             ("/primers.fasta", "every oligo as FASTA, for whatever takes no CSV"),
             (
                 "/analysis.csv",
@@ -310,15 +314,15 @@ def bundle_layout(
     the caller said when and against what.
 
     ``omit`` drops INDIVIDUAL LINES from an entry that was itself written,
-    which ``keys`` cannot express.  One file needs it: the IDT plate workbook
-    lives in ``02_primers`` beside the primer tables, so that entry is written
+    which ``keys`` cannot express.  The two IDT plate workbooks need it: they
+    live in ``02_primers`` beside the primer tables, so that entry is written
     whenever there are primers at all, but a result with no primers has
     nothing to order and openpyxl cannot write a workbook with no worksheets
     in it.  Paths are given as they appear here, e.g.
     ``02_primers/oligo_order_idt_plate.xlsx``.
 
-    The gutter is 40 rather than the 30 it was: the plate workbook's path is
-    37 characters and a narrower column pushed its description out of
+    The gutter is 40 rather than the 30 it was: the 384-well workbook's path is
+    exactly 40 characters and a narrower column pushed its description out of
     alignment with every other line.
     """
     wanted = set(BUNDLE_PATHS) if keys is None else set(keys)
@@ -584,17 +588,21 @@ def write_bundle(
     # is exactly what a count would pass.
     idt.tube_frame(result).to_csv(primers / "oligo_order_idt.csv", index=False)
     (primers / "primers.fasta").write_text(idt.primers_fasta(result))
-    plates = idt.plate_frames(result)
     omit = ()
-    if plates:
-        with pd_excel_writer(primers / "oligo_order_idt_plate.xlsx") as writer:
-            for index, plate in enumerate(plates, start=1):
-                plate.to_excel(writer, sheet_name=f"Plate{index}", index=False)
-    else:
-        # No primers, so nothing to order.  The entry is still written -- the
-        # primer tables live in it -- so the one missing line is dropped from
-        # the map rather than the whole shelf.
-        omit = (f"{BUNDLE_PATHS['primers']}/oligo_order_idt_plate.xlsx",)
+    for name, shape in (
+        ("oligo_order_idt_plate.xlsx", {}),
+        ("oligo_order_idt_plate384.xlsx", idt.PLATE_384),
+    ):
+        plates = idt.plate_frames(result, **shape)
+        if plates:
+            with pd_excel_writer(primers / name) as writer:
+                for index, plate in enumerate(plates, start=1):
+                    plate.to_excel(writer, sheet_name=f"Plate{index}", index=False)
+        else:
+            # No primers, so nothing to order.  The entry is still written --
+            # the primer tables live in it -- so the missing lines are dropped
+            # from the map rather than the whole shelf.
+            omit += (f"{BUNDLE_PATHS['primers']}/{name}",)
 
     (root / BUNDLE_PATHS["layout"]).write_text(
         bundle_layout(written, omit=omit + omit_fragments)
@@ -820,10 +828,25 @@ def build_summary(
             )
         else:
             lines.append(
-                f"  as a plate: {plates} "
+                f"  as a 96-well plate: {plates} "
                 f"{'plate' if plates == 1 else 'plates'}, filled down the "
                 f"columns -- {BUNDLE_PATHS['primers']}/oligo_order_idt_plate.xlsx"
             )
+            # Only once 96 wells are orderable: an order too small for that is
+            # too small for this, and the line above has already said tubes.
+            buying = sum(1 for p in primers if not p["on_hand"])
+            if buying < idt.IDT_PLATE_384_MINIMUM:
+                lines.append(
+                    f"  as a 384-well plate: {buying} oligos is under IDT's "
+                    f"{idt.IDT_PLATE_384_MINIMUM}"
+                )
+            else:
+                plates = idt.plate_count(buying, **idt.PLATE_384)
+                lines.append(
+                    f"  as a 384-well plate: {plates} "
+                    f"{'plate' if plates == 1 else 'plates'}, filled the same "
+                    f"way -- {BUNDLE_PATHS['primers']}/oligo_order_idt_plate384.xlsx"
+                )
     if shared:
         lines.append(
             f"  {len(shared)} of them are shared, saving "

@@ -26,8 +26,9 @@ IDT takes bulk oligos in two shapes and this module builds both:
   entry form.  The scale and purification codes are IDT's own (``25nm``,
   ``STD``).
 * **a plate** -- ``Well Position, Name, Sequence``, uploaded as a workbook with
-  one worksheet per plate.  Scale and purification are absent because they are
-  chosen once for the whole plate in IDT's form, not per well.
+  one worksheet per plate, in 96 wells or in 384.  Scale and purification are
+  absent because they are chosen once for the whole plate in IDT's form, not
+  per well.
 
 Everything here is PURE.  :mod:`teemi.design.combinatorial.export` is the only
 file-writing edge of the package and it stays that way: these return frames and
@@ -50,6 +51,8 @@ __all__ = [
     "IDT_PLATE_COLUMNS",
     "IDT_TUBE_COLUMNS",
     "IDT_PLATE_MINIMUM",
+    "IDT_PLATE_384_MINIMUM",
+    "PLATE_384",
     "DEFAULT_SCALE",
     "DEFAULT_PURIFICATION",
     "well_positions",
@@ -77,6 +80,9 @@ IDT_TUBE_COLUMNS = ("Name", "Sequence", "Scale", "Purification")
 PLATE_ROWS = 8
 PLATE_COLS = 12
 
+#: A 384-well plate, as the ``rows`` and ``cols`` the functions below take.
+PLATE_384 = {"rows": 16, "cols": 24}
+
 #: Oligos IDT requires before it will make a 96-well plate at all.
 #:
 #: Below this the order has to go as tubes, so :func:`plate_frames` still lays
@@ -88,10 +94,14 @@ PLATE_COLS = 12
 #: on it, so it is a number that can move without anything here noticing.  It
 #: is a floor, so being wrong about it is one-sided -- too high turns an
 #: orderable plate into a warning, too low lets an unorderable one through
-#: silently -- and 24 is the figure the order form itself enforces.  The 96
-#: and 48 of 384-well plates and HOTPlates were quoted here as though equally
-#: certain and are now left out, since neither shape is offered.
+#: silently -- and 24 is the figure the order form itself enforces.  The 48 of
+#: HOTPlates is left out, since that shape is not offered.
 IDT_PLATE_MINIMUM = 24
+
+#: The same floor for a 384-well plate, off the same kind of page: "A minimum
+#: of 24 and 96 oligos required for 96- and 384-well plates, respectively",
+#: IDT's Custom DNA Oligos page, read 2026-12-21.
+IDT_PLATE_384_MINIMUM = 96
 
 #: Longest oligo name written into an order.
 #:
@@ -131,6 +141,10 @@ def well_positions(rows: int = PLATE_ROWS, cols: int = PLATE_COLS) -> Tuple[str,
     so every column that holds anything can be worked in one draw.  Filled
     across the rows the same oligos are smeared over every row of the plate and
     not one column is complete.
+
+    A 384-well plate fills the same way, ``A1 ... P1, A2``.  Its wells are half
+    as far apart, so an 8-channel reaches every OTHER row and a column is two
+    draws, ``A1, C1 ... O1`` and then ``B1, D1 ... P1``.
 
     IDT reads the ``Well Position`` column, so this decides only where the
     oligos physically land in the plate that arrives.

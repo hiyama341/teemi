@@ -6,6 +6,7 @@
 
 import json
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +16,7 @@ from Bio import SeqIO
 from teemi.design.combinatorial.export import (
     ALL_CONSTRUCTS,
     BUNDLE_PATHS,
+    build_summary,
     bundle_layout,
     construct_maps,
     constructs_genbank,
@@ -343,6 +345,7 @@ PROMISED = (
     f"{BUNDLE_PATHS['primers']}/uses.csv",
     f"{BUNDLE_PATHS['primers']}/oligo_order_idt.csv",
     f"{BUNDLE_PATHS['primers']}/oligo_order_idt_plate.xlsx",
+    f"{BUNDLE_PATHS['primers']}/oligo_order_idt_plate384.xlsx",
     f"{BUNDLE_PATHS['primers']}/primers.fasta",
     f"{BUNDLE_PATHS['pcrs']}/pcrs.csv",
     f"{BUNDLE_PATHS['pcrs']}/worklist_by_ta.csv",
@@ -586,6 +589,7 @@ _VENDOR_HEADERS = frozenset(
         # it is named here: the layout line is the only thing saying which end
         # of those oligos is which, and nothing else would notice it going.
         "oligo_order_idt_plate.xlsx",
+        "oligo_order_idt_plate384.xlsx",
     }
 )
 
@@ -843,6 +847,21 @@ def test_the_plate_is_one_worksheet_per_plate_with_idts_headers(linear, tmp_path
     assert wells[8] == "A2"
 
 
+def test_the_384_well_workbook_is_the_same_order_in_other_wells(linear, tmp_path):
+    from openpyxl import load_workbook
+
+    folder = write_bundle(linear, tmp_path / "build")
+    read = {}
+    for name in ("oligo_order_idt_plate.xlsx", "oligo_order_idt_plate384.xlsx"):
+        sheet = load_workbook(folder / BUNDLE_PATHS["primers"] / name)["Plate1"]
+        read[name] = list(sheet.iter_rows(values_only=True))
+    small, large = read.values()
+    assert large[0] == ("Well Position", "Name", "Sequence")
+    assert [row[1:] for row in large] == [row[1:] for row in small]
+    # Sixteen rows deep: the ninth oligo is still in column 1.
+    assert large[9][0] == "I1"
+
+
 def test_the_summary_says_when_an_order_is_under_idts_plate_minimum(linear, tmp_path):
     """Sixteen oligos cannot be ordered as a 96-well plate at all.
 
@@ -858,6 +877,25 @@ def test_the_summary_says_when_an_order_is_under_idts_plate_minimum(linear, tmp_
     assert (
         folder / BUNDLE_PATHS["primers"] / "oligo_order_idt_plate.xlsx"
     ).is_file()
+
+
+@pytest.mark.parametrize(
+    "count, held, said",
+    [
+        (95, 0, "as a 384-well plate: 95 oligos is under IDT's 96"),
+        (96, 0, "as a 384-well plate: 1 plate, filled the same way"),
+        (385, 0, "as a 384-well plate: 2 plates, filled the same way"),
+        # Held oligos are not in the order, so they cannot reach the floor.
+        (97, 2, "as a 384-well plate: 95 oligos is under IDT's 96"),
+    ],
+)
+def test_the_summary_says_whether_an_order_fills_a_384_well_plate(
+    count, held, said, linear
+):
+    primers = tuple(
+        replace(linear.primers[0], on_hand=index < held) for index in range(count)
+    )
+    assert said in build_summary(replace(linear, primers=primers))
 
 
 # -- the reactions, grouped the way they are run ----------------------------

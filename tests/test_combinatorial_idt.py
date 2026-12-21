@@ -12,6 +12,7 @@ import pytest
 from teemi.design.combinatorial.idt import (
     DEFAULT_PURIFICATION,
     DEFAULT_SCALE,
+    PLATE_384,
     IDT_NAME_MAX,
     IDT_PLATE_COLUMNS,
     IDT_TUBE_COLUMNS,
@@ -64,6 +65,14 @@ def test_wells_are_filled_down_the_columns():
 
 def test_every_well_of_a_plate_is_named_once():
     assert len(set(well_positions())) == 96
+
+
+def test_a_384_well_plate_fills_down_its_sixteen_rows():
+    wells = well_positions(**PLATE_384)
+    assert wells[0] == "A1"
+    assert wells[15:17] == ("P1", "A2")
+    assert wells[-1] == "P24"
+    assert len(wells) == len(set(wells)) == 384
 
 
 def test_an_impossible_plate_is_refused():
@@ -231,6 +240,15 @@ def test_no_oligo_is_lost_across_a_plate_boundary():
         plates = plate_frames(_fake(count))
         assert sum(len(p) for p in plates) == count
         assert len(plates) == plate_count(count)
+
+
+def test_no_oligo_is_lost_across_a_384_well_plate_boundary():
+    for count in (1, 97, 383, 384, 385):
+        order = _fake(count)
+        plates = plate_frames(order, **PLATE_384)
+        laid = [name for plate in plates for name in plate["Name"]]
+        assert laid == tube_frame(order)["Name"].tolist()
+        assert len(plates) == plate_count(count, **PLATE_384)
 
 
 def test_an_empty_order_gives_no_plates():
