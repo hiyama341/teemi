@@ -239,7 +239,7 @@ def test_a_primer_label_survives_the_genbank_line_wrap(tmp_path):
             if feature.type != "primer_bind":
                 continue
             label = feature.qualifiers["label"][0]
-            assert " " not in label and label.isdigit(), label
+            assert " " not in label and label[1:].isdigit(), label
             assert label in by_label, (label, path.name)
             found.add(label)
     # And a name too long for a label is on a map, found by its number.

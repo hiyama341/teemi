@@ -1541,12 +1541,14 @@ def test_a_shared_oligo_reports_every_direction_it_is_used_in(result):
 
 
 def test_every_primer_has_a_short_number_and_they_are_unique(result):
-    """``001`` is what gets said at a bench; the long name is what identifies.
+    """``p001`` is what gets said at a bench; the long name is what identifies.
 
-    A string, not an int, so the padding survives and the column lines up.
+    A string, not an int, so the padding survives and the column lines up --
+    and the ``p`` is what stops a spreadsheet reading the cell as the number 1
+    and pasting it onto a vendor form without its padding.
     """
     labels = [p.label for p in result.primers]
-    assert labels == [f"{n:03d}" for n in range(1, len(result.primers) + 1)]
+    assert labels == [f"p{n:03d}" for n in range(1, len(result.primers) + 1)]
     assert all(isinstance(label, str) for label in labels)
     assert len(set(labels)) == len(labels)
 

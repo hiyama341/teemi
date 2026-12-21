@@ -315,13 +315,23 @@ class PrimerRecord:
     violations: Tuple[Violation, ...]
     price: float
     #: Position in the order sheet, from 1.  ``label`` renders it zero-padded
-    #: to three digits -- ``007`` -- because that is what gets said at a bench
-    #: and ``PRO_ANID_TEF1__gene_KP2612_000062_rv`` is not.
+    #: to three digits behind a ``p`` -- ``p007`` -- because that is what gets
+    #: said at a bench and ``PRO_ANID_TEF1__gene_KP2612_000062_rv`` is not.
     #:
-    #: Padded and a string, so it sorts and lines up in a column.  A
-    #: spreadsheet will read ``007`` as the number 7 and drop the padding on
-    #: paste, which costs nothing here but is worth knowing before a vendor
-    #: form is filled from one.
+    #: THE ``p`` IS WHAT KEEPS IT TEXT.  Padded and a string so it sorts and
+    #: lines up in a column, but a bare ``007`` is a number as far as a
+    #: spreadsheet is concerned, and pasting a column of them drops the padding
+    #: and leaves ``7`` on a vendor form.  A letter in front cannot be read as
+    #: a quantity by anything, which matters most at exactly the step where it
+    #: is copied out of here.
+    #:
+    #: ORDERED FIRST, HELD AFTER.  The numbers run down the construct as the
+    #: walk met each molecule, except that every ``on_hand`` molecule sorts to
+    #: the end -- so the order sheet, which is the oligos being bought, is
+    #: ``p001`` to ``pN`` with no gaps in it.  The alternative was numbering
+    #: strictly by the walk and letting the sheet skip, which reads as a
+    #: missing tube rather than as a shorter order.  Every table uses these
+    #: same labels, so nothing points at a number that is not there.
     #:
     #: A LABEL, NOT AN IDENTITY.  It is the molecule's position in *this* plan:
     #: deterministic, so the same spec always numbers the same way, but
@@ -350,13 +360,14 @@ class PrimerRecord:
     #: when EVERY part in :attr:`part_ids` sits at an ``on_hand`` slot: one
     #: molecule can amplify several parts, and an oligo shared with a part
     #: being ordered still has to be bought.  The reaction tables keep it,
-    #: which is what makes the worklist followable without it.
+    #: which is what makes the worklist followable without it, and it is
+    #: numbered after everything being bought so the sheet stays consecutive.
     on_hand: bool = False
 
     @property
     def label(self) -> str:
-        """``001``: short enough to say out loud."""
-        return f"{self.number:03d}"
+        """``p001``: short enough to say out loud, and not a number."""
+        return f"p{self.number:03d}"
 
     def to_dict(self) -> dict:
         return {
@@ -1059,16 +1070,6 @@ def _primer_records(
                 price=len(sequence) * spec.objective.price_per_base,
                 tailed=sequence in tailed,
             )
-    # Numbered in the order the walk first met each molecule, which follows the
-    # construct, so 001 is the first fragment's forward primer.  dict keeps
-    # insertion order, and the walk is deterministic, so the same spec numbers
-    # the same way every run -- which is the only reason a number is safe to
-    # write down at all.
-    #
-    # NUMBERED BEFORE ANYTHING IS HELD BACK, so an on_hand molecule takes its
-    # number and the order sheet skips it: the PCR tables name an oligo by
-    # that number and renumbering the sheet would leave them pointing at the
-    # wrong tube.  The gap in the sheet is the trace of what was held.
     # Keyed by PART id, which is what a primer carries: a slot's flag holds
     # for every alternative at it, as every other slot flag does.
     on_hand_parts = {
@@ -1077,14 +1078,29 @@ def _primer_records(
         if position.on_hand
         for part in position.parts
     }
+
+    def held(sequence: str) -> bool:
+        """Every part of a shared molecule has to be on hand before it is."""
+        return bool(on_hand_parts) and set(parts[sequence]).issubset(on_hand_parts)
+
+    # Numbered in the order the walk first met each molecule, which follows the
+    # construct, so p001 is the first fragment's forward primer.  dict keeps
+    # insertion order, and the walk is deterministic, so the same spec numbers
+    # the same way every run -- which is the only reason a number is safe to
+    # write down at all.
+    #
+    # EXCEPT THAT HELD MOLECULES SORT TO THE END, which is what keeps the order
+    # sheet consecutive: it drops them, so numbering them last is the
+    # difference between a sheet running p001 to p004 and one reading p003,
+    # p004, p005, p006.  `sorted` on a bool is stable, so the walk's order
+    # survives inside each group.  Nothing is left pointing at a number that
+    # is not there, because every table takes its labels from here.
+    ordering = sorted(records.items(), key=lambda item: held(item[0]))
     oligos = tuple(
         replace(
             record,
             number=position,
-            # Every part of a shared molecule has to be on hand before the
-            # molecule is: see PrimerRecord.on_hand.
-            on_hand=bool(on_hand_parts)
-            and set(parts[sequence]).issubset(on_hand_parts),
+            on_hand=held(sequence),
             id=_shared_id(uses[sequence]),
             uses=tuple(uses[sequence]),
             # A shared molecule belongs to every part it amplifies, so the
@@ -1107,7 +1123,7 @@ def _primer_records(
                 else tuple(sorted({v.constraint for v in record.violations}))
             ),
         )
-        for position, (sequence, record) in enumerate(records.items(), start=1)
+        for position, (sequence, record) in enumerate(ordering, start=1)
     )
     return oligos, {name: record.id for record in oligos for name in record.uses}
 
@@ -1666,9 +1682,10 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     WHAT TO BUY, NOT WHAT TO RUN.  An oligo at an ``on_hand`` slot is already
     held and is left out of this table, out of the IDT forms and out of
     :attr:`DesignResult.price`, while staying in ``primer_uses_dataframe`` and
-    the PCR tables, which are the ones a bench follows.  Its number is kept
-    rather than closed up, so the sheet reads 001, 002, 004 and the reaction
-    naming 003 still points at the right tube.
+    the PCR tables, which are the ones a bench follows.  Held molecules are
+    numbered after every molecule being bought, so this table runs ``p001`` to
+    ``pN`` unbroken and a row's number is its line on the order -- see
+    :attr:`PrimerRecord.number`.
 
     NEB ANSWERS IN WHOLE DEGREES, and its web form can show one more than its
     API for the same sequence at the same concentration -- the two round a

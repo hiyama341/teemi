@@ -1193,7 +1193,11 @@ def test_an_on_hand_slot_is_built_and_assembled_like_any_other():
     assert len(held.pcrs) == len(plain.pcrs) == 3
     assert str(held.designs[0].construct.seq) == str(plain.designs[0].construct.seq)
     assert [v.verification.verdict for v in held.variants] == ["verified"]
-    assert [p.sequence for p in held.primers] == [p.sequence for p in plain.primers]
+    # The same molecules, designed the same way. Only their ORDER moves, since
+    # the held ones are numbered last to keep the order sheet consecutive.
+    assert sorted(p.sequence for p in held.primers) == sorted(
+        p.sequence for p in plain.primers
+    )
 
 
 def test_an_on_hand_slot_leaves_the_order_sheet_and_the_price():
@@ -1227,20 +1231,31 @@ def test_an_on_hand_slot_leaves_the_order_sheet_and_the_price():
     assert "b" in set(pcrs["part_id"])
 
 
-def test_an_on_hand_number_is_kept_so_the_sheet_skips_it():
-    """Numbering is the plan's, not the sheet's.
+def test_the_order_sheet_is_consecutive_and_the_held_ones_come_last():
+    """What is being bought is numbered first, so the sheet has no gaps.
 
-    The PCR tables name an oligo by its number, so closing the gap would leave
-    them pointing at the wrong tube.
+    Every molecule still gets a number and every table takes its label from the
+    same place, so nothing points at one that is not on the sheet -- the held
+    ones are simply at the end of the series rather than in the middle of it.
     """
     result = cb.plan(on_hand_spec(), sources=SourceResolver(), offline=True)
     assert [p.number for p in result.primers] == list(
         range(1, len(result.primers) + 1)
     ), "every molecule numbered, held or not"
+    assert [p.on_hand for p in result.primers] == [False] * 4 + [True] * 2
+
     sheet = cb.primer_dataframe(result)
-    assert len(sheet) == len(result.primers) - 2
-    numbers = [int(n) for n in sheet["primer"]]
-    assert numbers != list(range(1, len(numbers) + 1)), "a gap, not a renumber"
+    assert list(sheet["primer"]) == ["p001", "p002", "p003", "p004"]
+
+    # Walk order survives inside the group being bought: a's two primers are
+    # not in it, so the first molecule on the sheet is b's forward.
+    assert list(sheet["part_id"])[0] == "a"
+
+
+def test_a_label_is_text_so_a_spreadsheet_cannot_eat_the_padding():
+    result = cb.plan(on_hand_spec(), sources=SourceResolver(), offline=True)
+    assert [p.label for p in result.primers][:3] == ["p001", "p002", "p003"]
+    assert all(not p.label.isdigit() for p in result.primers)
 
 
 def test_an_on_hand_oligo_is_not_in_the_idt_order():

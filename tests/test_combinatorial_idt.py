@@ -178,7 +178,7 @@ def test_a_shared_oligo_is_ordered_once(linear):
 
 
 def test_the_first_fragments_pair_lands_stacked(linear):
-    """001 in A1 and 002 in B1, one directly below the other.
+    """p001 in A1 and p002 in B1, one directly below the other.
 
     Not a guarantee for every pair -- a shared oligo shifts everything after it
     up a well -- but it is what the fill order is for, so the first pair is
@@ -186,8 +186,8 @@ def test_the_first_fragments_pair_lands_stacked(linear):
     """
     first = plate_frames(linear)[0]
     assert first["Well Position"].tolist()[:2] == ["A1", "B1"]
-    assert first["Name"].tolist()[0].startswith("001_")
-    assert first["Name"].tolist()[1].startswith("002_")
+    assert first["Name"].tolist()[0].startswith("p001_")
+    assert first["Name"].tolist()[1].startswith("p002_")
 
 
 def test_the_scale_and_purification_are_written_on_every_row(linear):
