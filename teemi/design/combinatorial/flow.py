@@ -775,6 +775,7 @@ def _sequence(
     inline source carries the uploaded file's *text*, so it is parsed -- with
     Biopython over a string buffer rather than pydna's parser, which reads a
     string that looks like a path and would turn browser text into a file read.
+    Its id is the record's own, which :func:`_uploaded_id` still has to vet.
     """
     if isinstance(source, LibrarySource):
         if source.part_id not in library:
@@ -786,7 +787,40 @@ def _sequence(
     from Bio import SeqIO
 
     record = SeqIO.read(StringIO(source.sequence), source.format)
-    return "", str(record.seq).upper()
+    return record.id, str(record.seq).upper()
+
+
+def _uploaded_id(
+    record_id: str, where: str, fallback: str, taken: set, notes: list
+) -> str:
+    """An uploaded record's own id if a part can carry it, else ``fallback``.
+
+    The record's id is the name the user knows the part by, and it is what the
+    primer and PCR tables print.  A part id still has to be a :class:`Slug`,
+    free of the separator composite ids are joined with, and unique across the
+    spec, so an id failing any of those is replaced and the note says why.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    from teemi.design.combinatorial.spec import ID_SEPARATOR, Slug
+
+    try:
+        TypeAdapter(Slug).validate_python(record_id)
+        why = (
+            f"contains {ID_SEPARATOR!r}, so it cannot be a part id"
+            if ID_SEPARATOR in record_id
+            else "already names another part" if record_id in taken else ""
+        )
+    except ValidationError:
+        why = "cannot be a part id"
+    if why:
+        notes.append(
+            f"{where}: the uploaded record's id {record_id!r} {why}, so the "
+            f"part is called {fallback!r}"
+        )
+        record_id = fallback
+    taken.add(record_id)
+    return record_id
 
 
 def from_flow(
@@ -827,6 +861,14 @@ def from_flow(
     policy = dict(policy or {})
     notes: list = []
     unused = set(fill)
+    # Every library id up front, because an upload named like a library part
+    # further along would otherwise take the id first and collide with it.
+    taken = {
+        source.part_id
+        for slot in doc.positions
+        for source in [slot.source, *(v.source for v in slot.variants or ())]
+        if isinstance(source, LibrarySource)
+    }
 
     positions = []
     for slot in doc.positions:
@@ -885,9 +927,13 @@ def from_flow(
                 if variant.source is None:
                     raise UndecidedPosition(key)
                 part_id, dna = _sequence(variant.source, slot.id, library)
+                if isinstance(variant.source, InlineSource):
+                    part_id = _uploaded_id(
+                        part_id, key, f"{slot.id}_{variant.id}", taken, notes
+                    )
                 parts.append(
                     {
-                        "id": part_id or f"{slot.id}_{variant.id}",
+                        "id": part_id,
                         "name": variant.name,
                         "source": {"type": "inline", "sequence": dna},
                     }
@@ -896,9 +942,13 @@ def from_flow(
             if slot.source is None:
                 raise UndecidedPosition(slot.id)
             part_id, dna = _sequence(slot.source, slot.id, library)
+            if isinstance(slot.source, InlineSource):
+                part_id = _uploaded_id(
+                    part_id, slot.id, f"{slot.id}_part", taken, notes
+                )
             parts = [
                 {
-                    "id": part_id or f"{slot.id}_part",
+                    "id": part_id,
                     "name": slot.name,
                     "source": {"type": "inline", "sequence": dna},
                 }

@@ -425,6 +425,43 @@ def test_an_inline_source_is_parsed_from_the_file_text(library):
     assert sequence == "ATGAGCAAAGGTGAAGAATTG"
 
 
+def test_an_uploaded_part_keeps_its_own_id(library):
+    """The record's id is what the user knows the part by, and it is what
+    the primer and PCR tables should print, not the browser's position id."""
+    raw = document(PLASMID)
+    raw["construct"][2]["source"] = {
+        "type": "inline",
+        "sequence": ">KP2612_004875 hypothetical protein\nATGAGCAAAGGTGAAGAATTG\n",
+        "format": "fasta",
+    }
+    spec, notes = from_flow(raw, library=library)
+    assert spec.positions[2].parts[0].id == "KP2612_004875"
+    assert not any("KP2612_004875" in n for n in notes), notes
+
+
+@pytest.mark.parametrize(
+    "header, why",
+    [
+        ("sp|P12345|GENE", "cannot be a part id"),
+        ("my__gene", "cannot be a part id"),
+        ("TER_ANID_TEF1", "already names another part"),
+    ],
+)
+def test_an_uploaded_id_a_part_cannot_carry_falls_back_and_says_so(
+    library, header, why
+):
+    raw = document(PLASMID)
+    raw["construct"][2]["source"] = {
+        "type": "inline",
+        "sequence": f">{header}\nATGAGCAAAGGTGAAGAATTG\n",
+        "format": "fasta",
+    }
+    spec, notes = from_flow(raw, library=library)
+    slot = raw["construct"][2]["id"]
+    assert spec.positions[2].parts[0].id == f"{slot}_part"
+    assert any(header in n and why in n for n in notes), notes
+
+
 # --------------------------------------------------------------------------- #
 # End to end
 # --------------------------------------------------------------------------- #
