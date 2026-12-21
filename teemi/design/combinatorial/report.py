@@ -341,6 +341,12 @@ class PrimerRecord:
     #: breach is reported as a diagnostic against its junction, where the split
     #: that caused it lives; the row still shows it either way.
     tailed: bool = False
+    #: Already held, so off the order sheet and out of the price.  True only
+    #: when EVERY part in :attr:`part_ids` sits at an ``on_hand`` slot: one
+    #: molecule can amplify several parts, and an oligo shared with a part
+    #: being ordered still has to be bought.  The reaction tables keep it,
+    #: which is what makes the worklist followable without it.
+    on_hand: bool = False
 
     @property
     def label(self) -> str:
@@ -377,6 +383,10 @@ class PrimerRecord:
             "flag_severity": _flag_severity(self.violations),
             "violations": [v.to_dict() for v in self.violations],
             "price": self.price,
+            # Carried so a caller that prices or counts the oligos itself can
+            # leave out the ones nobody is buying.  The order sheet drops the
+            # key with the row.
+            "on_hand": self.on_hand,
         }
 
 
@@ -573,8 +583,13 @@ class DesignResult:
 
     @property
     def price(self) -> float:
-        """What the oligos cost at the spec's price per base."""
-        return sum(p.price for p in self.primers)
+        """What the oligos cost at the spec's price per base.
+
+        What is actually bought, so an ``on_hand`` molecule is not in it: it is
+        the order sheet's total, and quoting one that counts tubes already in
+        the freezer would be the same error as listing them.
+        """
+        return sum(p.price for p in self.primers if not p.on_hand)
 
     def raise_for_status(self) -> None:
         if not self.feasible:
@@ -634,7 +649,15 @@ class DesignResult:
                 + f", at {self.spec.primer_design.primer_conc_um:g} uM primer",
                 f"  {len(self.primers)} primers (longest {longest} nt), "
                 f"{len(self.pcrs)} PCRs, "
-                f"{self.price:.0f} {self.spec.objective.currency}",
+                f"{self.price:.0f} {self.spec.objective.currency}"
+                # The price is the sheet's, so the count it sits beside has to
+                # say how many of those primers are not on the sheet.
+                + (
+                    f" for {sum(1 for p in self.primers if not p.on_hand)}"
+                    " of them, the rest already held"
+                    if any(p.on_hand for p in self.primers)
+                    else ""
+                ),
                 # A second purchase, on its own line and without a price: an
                 # oligo price per base is not a fragment quote.
                 *(
@@ -1030,10 +1053,27 @@ def _primer_records(
     # insertion order, and the walk is deterministic, so the same spec numbers
     # the same way every run -- which is the only reason a number is safe to
     # write down at all.
+    #
+    # NUMBERED BEFORE ANYTHING IS HELD BACK, so an on_hand molecule takes its
+    # number and the order sheet skips it: the PCR tables name an oligo by
+    # that number and renumbering the sheet would leave them pointing at the
+    # wrong tube.  The gap in the sheet is the trace of what was held.
+    # Keyed by PART id, which is what a primer carries: a slot's flag holds
+    # for every alternative at it, as every other slot flag does.
+    on_hand_parts = {
+        part.id
+        for position in spec.positions
+        if position.on_hand
+        for part in position.parts
+    }
     oligos = tuple(
         replace(
             record,
             number=position,
+            # Every part of a shared molecule has to be on hand before the
+            # molecule is: see PrimerRecord.on_hand.
+            on_hand=bool(on_hand_parts)
+            and set(parts[sequence]).issubset(on_hand_parts),
             id=_shared_id(uses[sequence]),
             uses=tuple(uses[sequence]),
             # A shared molecule belongs to every part it amplifies, so the
@@ -1607,6 +1647,13 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     the footprint sequence, the engine of each Tm and the breached bounds in
     full.
 
+    WHAT TO BUY, NOT WHAT TO RUN.  An oligo at an ``on_hand`` slot is already
+    held and is left out of this table, out of the IDT forms and out of
+    :attr:`DesignResult.price`, while staying in ``primer_uses_dataframe`` and
+    the PCR tables, which are the ones a bench follows.  Its number is kept
+    rather than closed up, so the sheet reads 001, 002, 004 and the reaction
+    naming 003 still points at the right tube.
+
     NEB ANSWERS IN WHOLE DEGREES, and its web form can show one more than its
     API for the same sequence at the same concentration -- the two round a
     value sitting on a boundary differently.  Of the chaperone library's 142
@@ -1618,7 +1665,13 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     """
     rows = []
     for primer in result.primers:
+        if primer.on_hand:
+            continue
         row = primer.to_dict()
+        # Every row left is one being ordered, so the column would say False
+        # all the way down.  It stays in the result JSON, where a caller can
+        # still tell which molecules were held.
+        row.pop("on_hand", None)
         # A name that has become a roll-call is summarised for the table only;
         # the row still carries the junctions in ``used_as``, and the result
         # JSON the name in full.

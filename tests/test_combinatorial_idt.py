@@ -211,6 +211,9 @@ def _fake(n):
             self.id = f"oligo{i}"
             self.sequence = "ATGC"
             self.uses = ("x",)
+            # These plates are about layout, so every oligo here is one being
+            # ordered; the held-back case has its own test.
+            self.on_hand = False
 
     return _Plan([P(i) for i in range(1, n + 1)])
 

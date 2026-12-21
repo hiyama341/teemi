@@ -314,6 +314,7 @@ class ConstructPart(_Frozen):
     variants: Optional[Tuple[Variant, ...]] = Field(default=None, min_length=1)
     reverse: bool = False
     in_tail: bool = False
+    on_hand: bool = False
     no_tail_fwd: bool = False
     no_tail_rev: bool = False
     drop_start: bool = False
@@ -908,6 +909,7 @@ def from_flow(
             for flag in (
                 "reverse",
                 "in_tail",
+                "on_hand",
                 "no_tail_fwd",
                 "no_tail_rev",
                 "drop_start",
@@ -919,6 +921,15 @@ def from_flow(
             notes.append(
                 f"{slot.id}: drop_start/drop_stop on a {slot.type}, which is not "
                 "translated, so there is no codon of its own to drop"
+            )
+        # Said once per slot and at the run's level, because it is the one
+        # thing about this design a reader cannot get from the order sheet:
+        # the sheet's evidence is a missing row.
+        if slot.on_hand:
+            notes.append(
+                f"{slot.id}: its primers were marked as already held, so they "
+                "are not on the order sheet and not in the price; the PCR is "
+                "still designed, still on the worklist and still assembled"
             )
 
         if slot.id in fill:

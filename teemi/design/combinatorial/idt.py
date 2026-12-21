@@ -179,8 +179,15 @@ def _rows(result) -> List[Tuple[str, str]]:
 
     The one place either shape reads the result, so the tube sheet and the
     plate cannot come to different conclusions about what is in the order.
+
+    An ``on_hand`` molecule is not in the order, which is the whole of what
+    that flag means, so it is dropped here once and both shapes follow.
     """
-    return [(oligo_name(p), str(p.sequence).upper()) for p in result.primers]
+    return [
+        (oligo_name(p), str(p.sequence).upper())
+        for p in result.primers
+        if not p.on_hand
+    ]
 
 
 def tube_frame(

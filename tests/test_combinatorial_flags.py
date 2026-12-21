@@ -1147,3 +1147,123 @@ def test_a_no_tail_flag_is_built_here_because_pydna_cannot_say_it():
     assert junction.chosen.t_r == 0
     by_id = {p.id: p for p in result.primers}
     assert by_id["a__b_rv"].sequence == by_id["a__b_rv"].footprint
+
+
+# --------------------------------------------------------------------------- #
+# on_hand: a fact about the freezer
+# --------------------------------------------------------------------------- #
+
+
+def on_hand_spec():
+    """Three amplified slots with the middle one's primers already held."""
+    return spec(
+        [
+            slot("a", dna(400, 41)),
+            slot("b", dna(400, 42), on_hand=True),
+            slot("c", dna(400, 43)),
+        ]
+    )
+
+
+def test_an_on_hand_slot_is_built_and_assembled_like_any_other():
+    """The flag is about the order sheet and reaches nothing else.
+
+    Everything that says what the design IS has to be untouched: the same
+    three PCRs, the same product, the same verdict.  A flag that quietly
+    dropped a fragment would show up here first.
+    """
+    held = cb.plan(
+        on_hand_spec(), sources=SourceResolver(), offline=True, include_designs=True
+    )
+    plain = cb.plan(
+        spec(
+            [
+                slot("a", dna(400, 41)),
+                slot("b", dna(400, 42)),
+                slot("c", dna(400, 43)),
+            ]
+        ),
+        sources=SourceResolver(),
+        offline=True,
+        include_designs=True,
+    )
+    assert held.feasible, [d.message for d in held.errors]
+
+    assert held.variants[0].fragment_ids == ("a", "b", "c"), "still three PCRs"
+    assert len(held.pcrs) == len(plain.pcrs) == 3
+    assert str(held.designs[0].construct.seq) == str(plain.designs[0].construct.seq)
+    assert [v.verification.verdict for v in held.variants] == ["verified"]
+    assert [p.sequence for p in held.primers] == [p.sequence for p in plain.primers]
+
+
+def test_an_on_hand_slot_leaves_the_order_sheet_and_the_price():
+    """Off the sheet, out of the price, still in the reaction tables.
+
+    The two oligos withheld are exactly the ones whose every part is on hand,
+    which is what makes a shared molecule safe: one amplifying ``b`` and a
+    neighbour would still serve a part being ordered, so it would stay.
+    """
+    result = cb.plan(on_hand_spec(), sources=SourceResolver(), offline=True)
+    plain_price = sum(p.price for p in result.primers)
+
+    withheld = [p for p in result.primers if p.on_hand]
+    assert {p.part_id for p in withheld} == {"b"}
+    assert all(set(p.part_ids) == {"b"} for p in withheld)
+    assert len(withheld) == 2, "b's own forward and reverse"
+
+    sheet = cb.primer_dataframe(result)
+    assert set(sheet["primer"]) == {
+        p.label for p in result.primers if not p.on_hand
+    }
+    assert not {p.label for p in withheld} & set(sheet["primer"])
+    assert result.price == pytest.approx(
+        plain_price - sum(p.price for p in withheld)
+    )
+
+    # The worklist still names them, or the bench cannot follow it.
+    uses = cb.primer_uses_dataframe(result)
+    assert {p.label for p in withheld} <= set(uses["primer"])
+    pcrs = cb.pcr_dataframe(result)
+    assert "b" in set(pcrs["part_id"])
+
+
+def test_an_on_hand_number_is_kept_so_the_sheet_skips_it():
+    """Numbering is the plan's, not the sheet's.
+
+    The PCR tables name an oligo by its number, so closing the gap would leave
+    them pointing at the wrong tube.
+    """
+    result = cb.plan(on_hand_spec(), sources=SourceResolver(), offline=True)
+    assert [p.number for p in result.primers] == list(
+        range(1, len(result.primers) + 1)
+    ), "every molecule numbered, held or not"
+    sheet = cb.primer_dataframe(result)
+    assert len(sheet) == len(result.primers) - 2
+    numbers = [int(n) for n in sheet["primer"]]
+    assert numbers != list(range(1, len(numbers) + 1)), "a gap, not a renumber"
+
+
+def test_an_on_hand_oligo_is_not_in_the_idt_order():
+    """The two order shapes read one list, so neither can disagree with it."""
+    result = cb.plan(on_hand_spec(), sources=SourceResolver(), offline=True)
+    withheld = {p.sequence.upper() for p in result.primers if p.on_hand}
+
+    tubes = cb.tube_frame(result)
+    assert len(tubes) == len(result.primers) - 2
+    assert not withheld & {s.upper() for s in tubes["Sequence"]}
+    assert not any(seq in cb.primers_fasta(result) for seq in withheld)
+
+
+@pytest.mark.parametrize("flag", ["in_tail", "ordered"])
+def test_on_hand_needs_a_slot_with_primers_of_its_own(flag):
+    """Neither of those slots is amplified, so there is nothing to withhold."""
+    with pytest.raises(ValidationError, match="no primers of its own"):
+        load_spec(
+            spec(
+                [
+                    slot("a", dna(400, 44)),
+                    slot("k", dna(30, 45), on_hand=True, **{flag: True}),
+                    slot("b", dna(400, 46)),
+                ]
+            )
+        )

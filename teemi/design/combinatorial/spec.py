@@ -195,6 +195,27 @@ class Position(_Frozen):
     3' end.  The junction takes all its homology from the downstream part's
     forward primer."""
 
+    on_hand: bool = False
+    """The primers for this part are already held, so keep them off the order
+    sheet.
+
+    A fact about the freezer and nothing else.  The part is designed, amplified
+    and verified exactly as it would be otherwise, and its PCR is still on the
+    worklist with both oligos named; what changes is that those oligos are not
+    among the molecules to buy, and do not enter :attr:`DesignResult.price`.
+    Two flanks shared across a library of variants are ordered once and reused
+    for every run after the first, and before this there was no way to say so.
+
+    It is not :attr:`ordered`, which buys a part as a synthetic fragment and
+    designs no primers for it at all, and it is not a way to leave a fragment
+    out of the build: the molecule is still in the tube and the assembly is
+    still simulated over it.
+
+    Only slots with primers of their own can carry it, which rules out
+    :attr:`in_tail` and :attr:`ordered`.  An oligo serving a slot that is on
+    hand AND one that is not stays on the sheet, since it still has to be
+    bought."""
+
     drop_start: bool = False
     """Drop this part's own start codon, as a CDS downstream of a signal
     peptide does to keep one ATG across the fusion."""
@@ -525,8 +546,20 @@ class DesignSpec(_Frozen):
         ``no_tail_fwd`` and ``no_tail_rev`` each pin a junction's split to one
         end, so facing each other across one junction they ask for both ends at
         once.
+
+        ``on_hand`` keeps a slot's own two primers off the order sheet, so it
+        needs a slot that has two primers of its own: neither an ``in_tail``
+        nor an ``ordered`` slot is amplified, and the oligos that carry them
+        belong to the neighbours.
         """
         for position in self.positions:
+            if position.on_hand and (position.in_tail or position.ordered):
+                flag = "in_tail" if position.in_tail else "ordered"
+                raise ValueError(
+                    f"position {position.id!r} is on_hand and {flag}; a "
+                    f"{flag} slot is not amplified and has no primers of its "
+                    "own to keep off the order sheet"
+                )
             if position.in_tail and position.ordered:
                 raise ValueError(
                     f"position {position.id!r} is both in_tail and ordered; "
