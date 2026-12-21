@@ -216,6 +216,33 @@ class Position(_Frozen):
     hand AND one that is not stays on the sheet, since it still has to be
     bought."""
 
+    fragment_on_hand: bool = False
+    """The amplicon itself is already held, so its PCR is not run either.
+
+    One step past :attr:`on_hand`, about the same freezer: that one says the
+    two oligos are in the box, this one says the product they make is.  The
+    reaction therefore leaves the worklist, and with nothing left to make with
+    them the oligos leave the order sheet, the price and the oligo-use list as
+    well -- everything :attr:`on_hand` does, and the reaction besides.
+
+    WHAT DOES NOT CHANGE IS THE DESIGN.  The fragment is still designed, still
+    given the ends its primers would give it, still carries its homology and is
+    still assembled into the construct and simulated there, exactly as an
+    amplified one is.  The molecule in the tube is the same molecule; the only
+    claim is that it is already in the tube.  Two shared flanks made once and
+    kept are the case it is for: the library's own fragment is amplified every
+    run, and they are not.
+
+    It is a claim about a freezer and nothing checks it.  A fragment kept from
+    an earlier run fits only while the design either side of it is unchanged:
+    move a neighbour, or change ``homology_length``, and the ends it needs move
+    with it while the tube does not.
+
+    Needs a slot with a PCR of its own to skip, which rules out
+    :attr:`in_tail` and :attr:`ordered`, and exactly one part at the slot: a
+    fragment that is already made is one specific molecule, not a choice
+    between 142 of them."""
+
     drop_start: bool = False
     """Drop this part's own start codon, as a CDS downstream of a signal
     peptide does to keep one ATG across the fusion."""
@@ -547,18 +574,32 @@ class DesignSpec(_Frozen):
         end, so facing each other across one junction they ask for both ends at
         once.
 
-        ``on_hand`` keeps a slot's own two primers off the order sheet, so it
-        needs a slot that has two primers of its own: neither an ``in_tail``
-        nor an ``ordered`` slot is amplified, and the oligos that carry them
-        belong to the neighbours.
+        ``on_hand`` keeps a slot's own two primers off the order sheet, and
+        ``fragment_on_hand`` keeps its reaction off the worklist too, so both
+        need a slot that has a PCR of its own: neither an ``in_tail`` nor an
+        ``ordered`` slot is amplified, and the oligos that carry them belong to
+        the neighbours.  ``fragment_on_hand`` needs one part at the slot as
+        well, since the tube in the freezer holds one sequence.
         """
         for position in self.positions:
-            if position.on_hand and (position.in_tail or position.ordered):
-                flag = "in_tail" if position.in_tail else "ordered"
+            for held, label in (
+                (position.on_hand, "on_hand"),
+                (position.fragment_on_hand, "fragment_on_hand"),
+            ):
+                if held and (position.in_tail or position.ordered):
+                    flag = "in_tail" if position.in_tail else "ordered"
+                    raise ValueError(
+                        f"position {position.id!r} is {label} and {flag}; a "
+                        f"{flag} slot is not amplified, so it has no primers "
+                        "of its own to keep off the order sheet and no "
+                        "reaction of its own to leave off the worklist"
+                    )
+            if position.fragment_on_hand and len(position.parts) != 1:
                 raise ValueError(
-                    f"position {position.id!r} is on_hand and {flag}; a "
-                    f"{flag} slot is not amplified and has no primers of its "
-                    "own to keep off the order sheet"
+                    f"position {position.id!r} is fragment_on_hand with "
+                    f"{len(position.parts)} variants; a fragment that is "
+                    "already made is one molecule, so the slot it sits at "
+                    "must have exactly one part"
                 )
             if position.in_tail and position.ordered:
                 raise ValueError(

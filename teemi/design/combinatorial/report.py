@@ -1077,11 +1077,13 @@ def _primer_records(
                 tailed=sequence in tailed,
             )
     # Keyed by PART id, which is what a primer carries: a slot's flag holds
-    # for every alternative at it, as every other slot flag does.
+    # for every alternative at it, as every other slot flag does.  A slot whose
+    # FRAGMENT is already made is on hand here too: a reaction nobody runs is
+    # not a reason to buy its oligos.
     on_hand_parts = {
         part.id
         for position in spec.positions
-        if position.on_hand
+        if position.on_hand or position.fragment_on_hand
         for part in position.parts
     }
 
@@ -1741,6 +1743,7 @@ def primer_uses_dataframe(result: DesignResult) -> pd.DataFrame:
     that back out per row would mean parsing a junction name, which is how the
     name got mangled the last time anyone tried it.
     """
+    made = made_already(result)
     return pd.DataFrame(
         [
             {
@@ -1751,6 +1754,7 @@ def primer_uses_dataframe(result: DesignResult) -> pd.DataFrame:
                 "n_uses": len(primer.uses),
             }
             for primer in result.primers
+            if not _all_made_already(primer, made)
             for use in primer.uses
         ],
         columns=list(PRIMER_USE_COLUMNS),
@@ -1766,6 +1770,36 @@ PCR_WORKLIST_COLUMNS = (
     "reverse_primer",
     "amplicon_bp",
 )
+
+
+def made_already(result: DesignResult) -> frozenset:
+    """Parts whose fragment is already in the freezer, by part id.
+
+    ``fragment_on_hand`` is a claim about a tube, so what follows from it is
+    only ever subtraction: the reaction leaves the worklist and the PCR table,
+    and the two oligos that would have run it leave the oligo-use list, having
+    already left the order sheet with every other held oligo.  Nothing about
+    the design moves, which is why this is read where the tables are built
+    rather than carried on the records.
+    """
+    if result.spec is None:
+        return frozenset()
+    return frozenset(
+        part.id
+        for position in result.spec.positions
+        if position.fragment_on_hand
+        for part in position.parts
+    )
+
+
+def _all_made_already(primer: PrimerRecord, made: frozenset) -> bool:
+    """True when no reaction this oligo serves is one anybody runs.
+
+    The same rule the order sheet uses for a shared molecule, and for the same
+    reason: one oligo can prime several parts, so it is spent as long as ONE of
+    them is still amplified.
+    """
+    return bool(made) and set(primer.part_ids).issubset(made)
 
 
 def pcr_worklist_dataframe(result: DesignResult) -> pd.DataFrame:
@@ -1788,6 +1822,7 @@ def pcr_worklist_dataframe(result: DesignResult) -> pd.DataFrame:
     reports the temperatures and the counts and leaves the arithmetic to
     whoever knows what they are running it on.
     """
+    made = made_already(result)
     rows = [
         {
             "anneal_c": whole_ties_down(
@@ -1799,6 +1834,7 @@ def pcr_worklist_dataframe(result: DesignResult) -> pd.DataFrame:
             "amplicon_bp": pcr.amplicon_bp,
         }
         for pcr in result.pcrs
+        if pcr.part_id not in made
     ]
     frame = pd.DataFrame(
         rows,
@@ -1840,8 +1876,11 @@ def pcr_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFrame:
     many bases the engine was given, and the two differ by the tail.
     """
     by_id = {primer.id: primer for primer in result.primers}
+    made = made_already(result)
     rows = []
     for pcr in result.pcrs:
+        if pcr.part_id in made:
+            continue
         row = pcr.to_dict()
         for key in ("forward_primer_id", "reverse_primer_id"):
             primer = by_id.get(row[key])

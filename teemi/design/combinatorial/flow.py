@@ -315,6 +315,7 @@ class ConstructPart(_Frozen):
     reverse: bool = False
     in_tail: bool = False
     on_hand: bool = False
+    fragment_on_hand: bool = False
     no_tail_fwd: bool = False
     no_tail_rev: bool = False
     drop_start: bool = False
@@ -910,6 +911,7 @@ def from_flow(
                 "reverse",
                 "in_tail",
                 "on_hand",
+                "fragment_on_hand",
                 "no_tail_fwd",
                 "no_tail_rev",
                 "drop_start",
@@ -925,11 +927,19 @@ def from_flow(
         # Said once per slot and at the run's level, because it is the one
         # thing about this design a reader cannot get from the order sheet:
         # the sheet's evidence is a missing row.
-        if slot.on_hand:
+        if slot.on_hand and not slot.fragment_on_hand:
             notes.append(
                 f"{slot.id}: its primers were marked as already held, so they "
                 "are not on the order sheet and not in the price; the PCR is "
                 "still designed, still on the worklist and still assembled"
+            )
+        if slot.fragment_on_hand:
+            notes.append(
+                f"{slot.id}: its fragment was marked as already made, so the "
+                "PCR is not on the worklist and its two oligos are nowhere to "
+                "be ordered or used; the fragment is still designed, still "
+                "carries its homology and is still assembled. It fits only "
+                "while the design either side of it is unchanged"
             )
 
         if slot.id in fill:

@@ -1282,3 +1282,127 @@ def test_on_hand_needs_a_slot_with_primers_of_its_own(flag):
                 ]
             )
         )
+
+
+def fragment_on_hand_spec():
+    """A library's shape: two flanks already made, the middle one amplified."""
+    return spec(
+        [
+            slot("up", dna(400, 51), fragment_on_hand=True),
+            slot("gene", dna(900, 52)),
+            slot("dw", dna(400, 53), fragment_on_hand=True),
+        ]
+    )
+
+
+def test_a_held_fragment_is_still_in_the_construct():
+    """The claim is about a freezer, so the DESIGN has to be untouched.
+
+    This is the whole safety of the flag: if a fragment nobody amplifies were
+    quietly dropped, the construct would come back short and still say
+    verified.  Same sequence, same fragments, same verdict as the plain
+    design -- only the paperwork differs.
+    """
+    held = cb.plan(
+        fragment_on_hand_spec(),
+        sources=SourceResolver(),
+        offline=True,
+        include_designs=True,
+    )
+    plain = cb.plan(
+        spec(
+            [
+                slot("up", dna(400, 51)),
+                slot("gene", dna(900, 52)),
+                slot("dw", dna(400, 53)),
+            ]
+        ),
+        sources=SourceResolver(),
+        offline=True,
+        include_designs=True,
+    )
+    assert held.feasible, [d.message for d in held.errors]
+    assert held.variants[0].fragment_ids == ("up", "gene", "dw")
+    assert str(held.designs[0].construct.seq) == str(plain.designs[0].construct.seq)
+    assert [v.verification.verdict for v in held.variants] == ["verified"]
+    # Designed and measured in full: the result still carries all three
+    # reactions and all six oligos. Only the tables leave them out.
+    assert len(held.pcrs) == len(plain.pcrs) == 3
+    assert len(held.primers) == len(plain.primers) == 6
+
+
+def test_a_held_fragment_leaves_the_worklist_and_takes_its_oligos_with_it():
+    """Nothing to run, so nothing to buy and nothing to look up.
+
+    ``on_hand`` stops at the order sheet because the reaction is still run.
+    Here it is not, so the reaction goes from both PCR tables and the two
+    oligos go from the oligo-use list as well -- there is no step left that
+    anybody would read their row for.
+    """
+    held = cb.plan(fragment_on_hand_spec(), sources=SourceResolver(), offline=True)
+    withheld = [p for p in held.primers if p.on_hand]
+    assert {p.part_id for p in withheld} == {"up", "dw"}
+    assert all(set(p.part_ids) <= {"up", "dw"} for p in withheld), (
+        "a molecule that also primes the amplified part would have to stay"
+    )
+
+    assert set(cb.pcr_dataframe(held)["part_id"]) == {"gene"}
+    assert set(cb.pcr_worklist_dataframe(held)["part_id"]) == {"gene"}
+    assert set(cb.primer_uses_dataframe(held)["part_id"]) == {"gene"}
+    sheet = cb.primer_dataframe(held)
+    assert list(sheet["primer"]) == ["p001", "p002"]
+    assert set(sheet["part_id"]) == {"gene"}
+
+    plain_price = sum(p.price for p in held.primers)
+    assert held.price == pytest.approx(
+        plain_price - sum(p.price for p in withheld)
+    )
+
+
+@pytest.mark.parametrize("flag", ["in_tail", "ordered"])
+def test_a_held_fragment_needs_a_reaction_of_its_own_to_skip(flag):
+    """Neither slot is amplified, so there is no PCR to leave off."""
+    with pytest.raises(ValidationError, match="no reaction of its own"):
+        load_spec(
+            spec(
+                [
+                    slot("a", dna(400, 54)),
+                    slot("k", dna(30, 55), fragment_on_hand=True, **{flag: True}),
+                    slot("b", dna(400, 56)),
+                ]
+            )
+        )
+
+
+def test_a_held_fragment_is_one_molecule_not_a_choice_of_them():
+    """A tube in the freezer holds one sequence, so a slot with alternatives
+    cannot be the thing that is already made."""
+    with pytest.raises(ValidationError, match="is one molecule"):
+        load_spec(
+            spec(
+                [
+                    slot("a", dna(400, 57)),
+                    {
+                        "id": "at_k",
+                        "parts": [
+                            {
+                                "id": "k1",
+                                "source": {
+                                    "type": "inline",
+                                    "sequence": dna(400, 58),
+                                },
+                            },
+                            {
+                                "id": "k2",
+                                "source": {
+                                    "type": "inline",
+                                    "sequence": dna(400, 59),
+                                },
+                            },
+                        ],
+                        "fragment_on_hand": True,
+                    },
+                    slot("b", dna(400, 60)),
+                ]
+            )
+        )

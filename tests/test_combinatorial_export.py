@@ -941,6 +941,9 @@ def test_the_worklist_header_does_not_depend_on_having_any_pcrs():
 
     class _NoPcrs:
         pcrs = ()
+        # A result carries its spec, and the worklist reads it to leave out
+        # the reactions whose fragment is already made.
+        spec = None
 
     expected = [COLUMN_LABELS.get(c, c) for c in PCR_WORKLIST_COLUMNS]
     assert list(pcr_worklist_dataframe(_NoPcrs()).columns) == expected
@@ -954,6 +957,9 @@ def test_an_empty_worklist_and_a_full_one_carry_the_same_columns(linear):
 
     class _NoPcrs:
         pcrs = ()
+        # A result carries its spec, and the worklist reads it to leave out
+        # the reactions whose fragment is already made.
+        spec = None
 
     assert list(pcr_worklist_dataframe(_NoPcrs()).columns) == list(
         pcr_worklist_dataframe(linear).columns
