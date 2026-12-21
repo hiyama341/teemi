@@ -6,18 +6,23 @@ History
 
 .. warning::
 
-   **Two defaults change results, and nothing raises to say so.** A design
+   **Three defaults change results, and nothing raises to say so.** A design
    planned with 1.3.0 or earlier does not match what this release produces from
-   the same inputs, in two ways. The homodimer and heterodimer ΔG floors moved
-   from -6.0 to -9.0, so a primer flagged for a self-dimer before may come back
-   unflagged; measured on
-   ``tests/files_for_testing/combinatorial_spec_optimized_overhang.json``, the
+   the same inputs, in three ways, and one of them reaches the oligos you would
+   order. The homodimer and heterodimer ΔG floors moved from -6.0 to -9.0, so a
+   primer flagged for a self-dimer before may come back unflagged: measured on
+   ``tests/files_for_testing/combinatorial_spec_optimized_overhang.json`` the
    two terminal homodimers are -8.07 and -6.31 kcal/mol, so both were flagged
-   and neither is now. And a part from an inline source is named by the record
-   it was uploaded as rather than by the slot it sits in, so part ids change in
-   the primer and PCR tables of any document that uploads a sequence. A design
-   built from library parts, with both floors set explicitly, is unaffected by
-   either.
+   and neither is now, and no primer sequence in that library changed. The GC
+   band widened from 0.25-0.75 to 0.2-0.8, and this one DOES change sequences,
+   because a bound the split sweep evaluates decides which split it accepts:
+   on the same library, four of the sixteen primers come back with different
+   tails. And a part from an inline source is named by the record it was
+   uploaded as rather than by the slot it sits in, so part ids change in the
+   primer and PCR tables of any document that uploads a sequence. A spec that
+   sets either bound explicitly is unaffected by the first two; if you have
+   ordered from a design and plan to order more of it, re-plan and compare
+   before you do.
 
 - Read FLOW's gene deletion document, the second kind it writes. A deletion
   carries a ``target`` of genes where an expression design carries a
@@ -97,6 +102,13 @@ History
   these as flags because a PCR carrying a -7 kcal/mol homodimer frequently
   works. ``hairpin_dg_min`` stays at -6.0: that page gives hairpins a Tm rule
   and no ΔG number, which ``structure_tm_margin_c`` is the bound for.
+- The GC band is primer3's own, 0.2 to 0.8, rather than the tighter 0.25 to
+  0.75 it was. ``pr_set_default_global_args`` in ``libprimer3.c`` sets
+  ``min_gc`` 20.0 and ``max_gc`` 80.0, and every structure number in
+  ``Constraints`` is primer3's, so a narrower band flagged primers the engine
+  measuring them calls acceptable. Unlike the ΔG floors this one reaches the
+  oligos, since the split sweep evaluates GC when it decides which split to
+  accept.
 - An uploaded part is called by the name on its record. ``_sequence`` threw the
   record id away, so a part uploaded as ``KP2612_004875`` was called
   ``pos3_part`` in every primer and PCR row. ``_uploaded_id`` vets it, because a

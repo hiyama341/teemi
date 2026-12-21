@@ -403,8 +403,19 @@ class Constraints(_Frozen):
     choice to order longer oligos and read their ΔG as describing the 3' end
     only."""
 
-    gc_fraction_min: float = Field(default=0.25, ge=0.0, le=1.0)
-    gc_fraction_max: float = Field(default=0.75, ge=0.0, le=1.0)
+    gc_fraction_min: float = Field(default=0.2, ge=0.0, le=1.0)
+    gc_fraction_max: float = Field(default=0.8, ge=0.0, le=1.0)
+    """The band primer3 itself works to, rather than a tighter one of our own.
+
+    ``pr_set_default_global_args`` in ``libprimer3.c`` sets ``min_gc`` 20.0 and
+    ``max_gc`` 80.0 -- read from the vendored source at primer3-py 2.4.0, lines
+    685 and 687, and the same pair again for the oligo args.  Since every
+    structure number in this class is primer3's, a GC band narrower than
+    primer3's would flag primers the engine measuring them calls acceptable,
+    which is the same objection that moved the dimer floors to IDT's figure.
+
+    It is a flag and not a blocker either way: GC fraction is a property of the
+    molecule and ``BLOCKING_BOUNDS`` holds only ``primer_len_max``."""
 
     @model_validator(mode="after")
     def _gc_ordered(self) -> "Constraints":
