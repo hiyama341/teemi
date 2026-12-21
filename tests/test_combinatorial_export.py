@@ -402,7 +402,7 @@ def test_the_bundle_writes_everything_its_own_layout_promises(
 
 def test_every_map_is_named_by_its_construct_number(linear, tmp_path):
     """A variant id names every part it is made of, which is precise and
-    unquotable.  "Construct 014" is what goes on a tube, so the number leads
+    unquotable.  "Construct c014" is what goes on a tube, so the number leads
     the filename and the files sort into library order.
 
     The number has to be the same one the tables carry, or the map cannot be
@@ -412,7 +412,7 @@ def test_every_map_is_named_by_its_construct_number(linear, tmp_path):
     designs = list(linear.designs)
 
     labels = [design.label for design in designs]
-    assert labels == [f"{n:03d}" for n in range(1, len(designs) + 1)]
+    assert labels == [f"c{n:03d}" for n in range(1, len(designs) + 1)]
     assert len(set(labels)) == len(labels)
 
     maps = list(construct_maps(folder))
@@ -970,12 +970,15 @@ def test_the_constructs_table_is_the_index_to_the_maps(linear, tmp_path):
     table = pd.read_csv(folder / BUNDLE_PATHS["constructs"] / "constructs.csv")
 
     assert len(table) == len(linear.variants)
-    labels = [f"{n:03d}" for n in range(1, len(linear.variants) + 1)]
-    assert [f"{c:03d}" for c in table["construct"]] == labels
+    labels = [f"c{n:03d}" for n in range(1, len(linear.variants) + 1)]
+    # Read back as written, no reformatting: the `c` is what keeps the column
+    # text, where a bare `001` came back from the CSV as the number 1 and this
+    # assertion had to pad it again.
+    assert list(table["construct"]) == labels
     # Every row names a map that is in the folder.
     names = [path.name for path in construct_maps(folder)]
     for label, variant_id in zip(table["construct"], table["variant_id"]):
-        assert any(name.startswith(f"{label:03d}_") for name in names), variant_id
+        assert any(name.startswith(f"{label}_") for name in names), variant_id
 
 
 def test_every_record_in_the_combined_genbank_is_a_record_and_is_distinct(

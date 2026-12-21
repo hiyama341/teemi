@@ -547,10 +547,16 @@ class VariantPlan:
     verification: Verification
     construct: Optional[Dseqrecord] = None
     #: Position in the library, from 1.  A variant id names every part it is
-    #: made of, which is precise and unquotable: "construct 014" is what gets
+    #: made of, which is precise and unquotable: "construct c014" is what gets
     #: written on a tube and said out loud, the same reason the primers are
     #: numbered.  Assigned in the order the variants come out of the spec, so
     #: it is stable for a given spec.
+    #:
+    #: ``c`` for the same reason the oligos take ``p``: a bare ``014`` in a
+    #: spreadsheet column is the number 14, and the padding that makes the
+    #: column line up is gone the moment it is pasted anywhere.  The two
+    #: letters also say which series a number belongs to, which ``p001`` beside
+    #: ``c001`` in a protocol could not before.
     number: int = 0
     #: The parts of this construct bought as synthetic fragments: assembled,
     #: but with no PCR and no primers, so they are deliberately NOT in
@@ -559,8 +565,8 @@ class VariantPlan:
 
     @property
     def label(self) -> str:
-        """The number as it is written: zero-padded, so it sorts."""
-        return f"{self.number:03d}"
+        """``c001``: zero-padded so it sorts, lettered so it stays text."""
+        return f"c{self.number:03d}"
 
     def to_dict(self) -> dict:
         return {
