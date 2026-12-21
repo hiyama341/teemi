@@ -146,6 +146,113 @@ History
   sweep, and ``test_roci_is_two_pcrs_and_a_closed_circle`` designs it: two
   PCRs, four primers, two junctions and a verified assembly.
 
+1.3.0 (2026-11-27)
+~~~~~~~~~~~~~~~~~~
+
+.. note::
+
+   Written up after the fact, from the three commits the tag contains.
+
+.. warning::
+
+   **Three names changed and one field was withdrawn.** All four fail loudly
+   rather than silently: ``rides_in_tail`` became the three-valued
+   ``SlotMode``, ``Layout.fragments`` became ``Layout.amplified``,
+   ``Junction.budget`` became ``Junction.tail_total``, and ``notes`` on
+   ``ConstructPart`` and ``OligoPart`` is gone -- since ``_Frozen`` is
+   ``extra="forbid"``, a document still carrying one is now a validation error
+   naming the field. Designs change too: a fold the primer budget could not
+   honour used to be demoted to a purchase and now raises, and
+   ``in_tail_max_bp`` has the derived bound applied on top of it.
+
+- A third way for a part to reach the product: ``ordered``, bought as a
+  synthetic double-stranded fragment and assembled as it arrives, with no PCR
+  and no primers of its own. The demotion it replaces could not work, because a
+  part short enough to be asked into the tails is usually too short to design a
+  primer pair onto -- a 54 bp signal peptide at 30 bp homology came back from
+  ``pcr`` as ``No PCR product!`` and took the whole library infeasible with it.
+  Each neighbour carries a full ``homology_length`` tail taken from the
+  fragment, which is pydna's own geometry for an ``Amplicon`` beside a
+  ``Dseqrecord`` it is told not to absorb, and the tails are asserted base for
+  base against ``assembly_fragments`` rather than imitated. 54, 93 and 276 bp
+  all design, verify and assemble at the same longest oligo.
+- The mode is three-valued, ``amplified`` / ``in_tail`` / ``ordered``, because
+  the old boolean's false branch meant "amplified" and that is the one answer
+  these parts cannot be given. A run of non-amplified slots is made
+  homogeneous: any run holding an ordered slot is bought as ONE fragment, since
+  two synthetic pieces side by side share no sequence and cannot be joined, and
+  the report says so. An ordered fragment appears in ``DesignResult.ordered``,
+  ``VariantPlan.ordered_ids``, ``04_parts/synthetic_fragments.{csv,fasta}`` and
+  its own category under ``01_SUMMARY.txt``, and deliberately in none of the
+  primer or PCR tables and at no price: an oligo price per base is not a
+  fragment quote. ``parts.csv`` gains ``obtained_by``, since zero reactions is
+  also what a part that failed to design looks like.
+- The homology is no longer read as a budget, which is what refused to fold a
+  signal peptide into the tails at all. ``Junction.budget`` was
+  ``homology_length - interposed`` and a fold driving it negative was refused;
+  the negative number was the tell, because once the part is longer than the
+  homology the homology sits inside THE PART -- both amplicons carry the part in
+  full and share ``homology_length`` bases of it, and neither neighbour
+  contributes a base of the overlap. ``tail_total`` is
+  ``homology_length + interposed`` and is never negative, so a 54 bp peptide at
+  30 bp of homology folds into a 60 nt longest oligo. Measured over 108
+  combinations of part, homology and footprints: no split's longest oligo beat
+  ``ceil((P + L + f_fwd + f_rev) / 2)``.
+- Nothing is bought on the caller's behalf. A fold past what the oligos can
+  carry is an error naming the three remedies -- a larger ``primer_len_max``
+  with the number that works, a shorter ``homology_length``, or ``ordered`` on
+  the slot -- and the slot stays folded so the over-length primer is reported
+  too. ``in_tail_over_homology`` is gone with the demotion.
+- ``DesignSpec.in_tail_limit()`` derives the fold bound rather than taking a
+  constant:
+  ``part <= 2 * primer_len_max - homology_length - f_fwd - f_rev``,
+  from the fact that the two tailed primers span the part once and the homology
+  once whatever the split, so the longer cannot come in under half the total.
+  The old default of 40 was wrong in both directions: at ``homology_length`` 50
+  with ``primer_len_max`` 60 the real bound is 34, so 40 let a 38 bp part fold
+  into a primer that then breached ``primer_len_max``; at 45 and 100 the bound
+  is 45, so 40 refused a 42 bp part that fits in 64 nt. ``in_tail_max_bp`` keeps
+  that default so an existing spec plans the same way, but it is now an EXTRA
+  cap with the derived bound on top, and ``null`` asks for the derived bound
+  alone. The bound is necessary and not sufficient, and says so: the layout is
+  decided before the footprints are designed, so it substitutes
+  ``footprint_len_min`` for both.
+- Fixed two defects found while deriving it, each with a test that fails
+  without the fix. ``maxlink`` was read off the spec's fold limit and
+  ``assembly_fragments`` absorbs every fragment with ``len(f) <= maxlink``
+  whatever its type, so at a 40 bp homology and ``primer_len_max`` 90 the
+  derived limit of 104 swallowed a real 60 bp linker part in FLOW's integration
+  document and lost the construct; it is now read off the middle fragment
+  alone. And when no split was feasible the least-violating candidate was
+  ranked by a ``total_overshoot`` in mixed units, so a 2 nt breach of
+  ``primer_len_max`` looked smaller than a 12 kcal/mol dimer and the sweep
+  preferred a 102 nt oligo no vendor will make to a 60 nt one that merely
+  dimerises. Orderability is read first.
+- ``in_tail_too_long`` names which ceiling it hit, since an explicit cap and the
+  derived bound have different remedies in the spec. The layout also checks the
+  homology before the tail budget, so a part past the whole homology is no
+  longer reported against a budget it was never going to reach.
+- Withdrew ``notes`` from ``ConstructPart`` and ``OligoPart``. Nothing
+  downstream ever read either one: it reached ``FlowDocument``, passed
+  validation and went no further, not into the spec, not into a part's row in
+  the bundle, not into a diagnostic. A field a model accepts is a promise that
+  something will happen to it, and a note that is stored and ignored is worse
+  than one refused, because the caller has no way to find out. The schema moved
+  first and the mirror followed; the three flow fixtures dropped the notes they
+  carried.
+- ``colab_notebooks/combinatorial_quickstart.ipynb`` is the module's first
+  openable example: a 2x2x2 library from a JSON spec to the oligos you would
+  order, with the junction splits searched, the assembly simulated and
+  annotated GenBank written, and then a 24 bp spacer folded into the tails. The
+  point it makes is not that the fold is free but that a constant part between
+  two variable ones makes the upstream tail stop caring what follows it, so
+  twelve PCRs cover four positions where fourteen covered three; the cost is in
+  the same cell, as longer tails and six warnings against the base case's two.
+  Its spec is derived from ``combinatorial_spec_optimized_overhang.json`` rather
+  than copied, since 30 bases of homology and a 58 C target are what leave the
+  fold any room, and both numbers are asserted because nothing re-runs a
+  notebook that ships with its outputs stored.
+
 1.2.0 (2026-11-19)
 ~~~~~~~~~~~~~~~~~~
 
