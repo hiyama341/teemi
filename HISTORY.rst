@@ -1,9 +1,127 @@
 History
 -------
 
-Unreleased
-~~~~~~~~~~
+1.4.0 (unreleased)
+~~~~~~~~~~~~~~~~~~
 
+.. warning::
+
+   **Two defaults change results, and nothing raises to say so.** A design
+   planned with 1.3.0 or earlier does not match what this release produces from
+   the same inputs, in two ways. The homodimer and heterodimer ΔG floors moved
+   from -6.0 to -9.0, so a primer flagged for a self-dimer before may come back
+   unflagged; measured on
+   ``tests/files_for_testing/combinatorial_spec_optimized_overhang.json``, the
+   two terminal homodimers are -8.07 and -6.31 kcal/mol, so both were flagged
+   and neither is now. And a part from an inline source is named by the record
+   it was uploaded as rather than by the slot it sits in, so part ids change in
+   the primer and PCR tables of any document that uploads a sequence. A design
+   built from library parts, with both floors set explicitly, is unaffected by
+   either.
+
+- Read FLOW's gene deletion document, the second kind it writes. A deletion
+  carries a ``target`` of genes where an expression design carries a
+  ``construct``, and the two share only the header, the organism and the
+  assembly settings, so ``task`` is what tells them apart and both halves are
+  optional with a validator saying which one the task requires. Sixteen
+  documents check the mirror against FLOW's schema, the same sweep the
+  expression document goes through.
+- ``guides_for(document, library=..., genome=None)`` designs what to cut.
+  ``guide_filter`` passes through whole -- its four numbers are four of
+  ``SgRNAargs``' own under the same names -- and ``guide_window`` is honoured as
+  the fractions it is, measured on the protospacer's start along the spliced
+  CDS. A published spacer from ``library_guides`` fills a slot rather than
+  adding one, and carries ``pam``, ``location``, ``strand`` and
+  ``off_target_count`` as ``None``, because a zero would read as "no
+  off-targets" where the truth is "not counted against this genome". Every
+  locus tag goes into one ``SgRNAargs``, so ten genes are one off-target scan
+  rather than ten.
+- Two settings are refused by name through ``UnhonouredSetting`` rather than
+  quietly ignored. ``guide_window.upstream_bp``, because the finder scans
+  inside the CDS and nothing upstream is ever a candidate; and MAD7, because
+  ``cas12a`` scans ``TTTV`` while the library records MAD7's PAM as ``TTTN``
+  from Mortensen, so that route would drop every site whose fourth base is T.
+  Giving teemi a MAD7 of its own changes parameters every caller shares and
+  wants its own source read.
+- ``repairs_for(document, genome=None)`` builds the repair, one per GENE and not
+  per guide: more guides is more chances at the same deletion, so they share
+  the template. Both conventions are the schema's own -- an oligo is
+  ``oligo_length_nt`` split evenly around the join, an arm is ``arm_length_bp``
+  of genome -- and what is removed is the whole CDS, so the arms flank the gene
+  and not the cut. ``none`` comes back said rather than left out, since end
+  joining is a choice and not an omission. A kind with no length is refused; an
+  odd oligo length is rounded down a base and noted.
+- ``deletion_specs`` and ``plan_deletion`` build the cassette, returning MANY
+  where ``from_flow`` returns one: each guide is its own plasmid. The spacer
+  rides in the primer tails as ``in_tail`` and is not a fragment -- planned as a
+  position of its own a 20 bp spacer is a critical ``no_footprint`` on every
+  design, which is pydna being right. The spec is the CASSETTE and is linear,
+  because two of the ESF-CRISPR plasmid's four fragments can only come from
+  pAC1935, which was never deposited. Of the three methods only ``gd-invivo``
+  has a cassette; ``gd-user`` and ``gd-multiplex`` are refused with the fact
+  that is missing, each deletable the day its blocker clears.
+- ``checking_primers_for`` designs the primers that read the edit afterwards,
+  one pair per gene, by streptocad's own convention read from
+  ``streptocad/primers/primer_generation.py`` at ``8d668bc253791e85``: the
+  flanking region is measured from each CDS boundary outwards and the pair is
+  designed against that whole span. Its defaults are kept, 500 bp and 65 C, and
+  the 65 is deliberately not the 60 the assembly settings use. Both product
+  lengths are carried, because the difference between them is the readout.
+- ``genome_for(accession)`` fetches the genome a document names, returning one
+  annotated ``Dseqrecord`` with every chromosome end to end and the features
+  shifted. NCBI's Datasets API rather than E-utilities, which cannot be handed
+  an assembly accession and asks callers for a contact email; GBFF rather than
+  FASTA, because the guide finder reads locus tags off features. Two caches:
+  the zip on disk under ``TEEMI_GENOME_CACHE``, written to a ``.part`` file so
+  an error page cannot become a permanent cache entry, and the parsed record
+  for one accession in the process. On ``GCF_000011425.1``: 6.8 s to fetch,
+  1.7 s to parse, 3.6 s to join 31,879 features into 29,828,291 bp, 609 MB
+  peak. Concatenation invents 7 junctions across those 30 million bases, where
+  a seed lying over one is an artefact rather than a hit.
+- ``plan_deletion``, ``deletion_specs``, ``UnhonouredSetting`` and
+  ``UnplannedTask`` are exported from ``teemi.design.combinatorial``: a backend
+  that catches ``UnknownPart`` by name should be able to catch the others by
+  name too, rather than reaching into the submodule.
+- Two frames for ordering a deletion run. The selected guides get one of their
+  own, since ``plan_deletion`` returns a plan per guide and choosing between
+  spacers is exactly the comparison a per-plan view cannot show; ``n`` numbers
+  the guides WITHIN a gene, because that is what tells the plasmids apart. And
+  ``deletion_primer_dataframe`` prints each oligo once for the whole run with
+  ``plasmids`` and ``used_by``, rather than once per plasmid: on the worked
+  example, 14 distinct oligos against 30 rows, the 8 shared first and the 2 per
+  guide after.
+- The homodimer and heterodimer ΔG floors are IDT's published figure rather
+  than a tighter number with nothing behind it: "the ΔG value be more than -9
+  for self-dimers and hetero-dimers", from the OligoAnalyzer page. This
+  package's own reasoning already said as much, since ``BLOCKING_BOUNDS`` keeps
+  these as flags because a PCR carrying a -7 kcal/mol homodimer frequently
+  works. ``hairpin_dg_min`` stays at -6.0: that page gives hairpins a Tm rule
+  and no ΔG number, which ``structure_tm_margin_c`` is the bound for.
+- An uploaded part is called by the name on its record. ``_sequence`` threw the
+  record id away, so a part uploaded as ``KP2612_004875`` was called
+  ``pos3_part`` in every primer and PCR row. ``_uploaded_id`` vets it, because a
+  part id has to be a ``Slug``, cannot contain ``ID_SEPARATOR`` and has to be
+  unique across the spec; an id failing any of those falls back to the
+  slot-derived name with a note saying which test it failed. Library ids are
+  collected before the walk starts, or an upload named after a library part
+  further along would take the id first.
+- Fixed two defects in ``find_up_dw_repair_templates``, both found while
+  wiring the repair. Its arm length was hardcoded at 1000 while its own
+  comments said 500, so ``arm_length_bp`` had no way in; and its slices were
+  unclamped, so a gene within an arm's length of the start read from a negative
+  index -- the far end of the genome -- and returned somebody else's sequence
+  without failing. Default behaviour is unchanged. A stray ``""`` in its dict
+  literal is gone too: adjacent string literals concatenate, so it was becoming
+  part of the next key.
+- ``UnknownPart`` takes the phrase for what wanted the part rather than a
+  position id. A deletion names parts for a gene and for a platform site, and
+  calling either a position made the message wrong for both.
+- ``calculate_required_thermal_cyclers`` groups on annealing temperatures
+  rounded to whole degrees. NEB's Tm API now reports Ta to a tenth of a degree,
+  and grouping on that would have put reactions at 59.0 and 59.4 on separate
+  machines. ``primer_ta_neb`` and the PCR program still show NEB's own number.
+- Two PCR tests no longer call the live NEB API, whose change in precision
+  broke the weekly run.
 - Accept FLOW's multi-copy integration method. ``FlowDocument.method`` takes
   ``he-roci`` alongside the two it already took, ``ConstructPart.type`` takes
   ``plasmid_backbone``, and ``TOPOLOGY_BY_METHOD`` pins ``he-roci`` to ``circular``.

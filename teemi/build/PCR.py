@@ -97,8 +97,9 @@ def primer_ta_neb(primer1, primer2, conc=0.5, prodcode="q5-0"):
 
     Returns
     -------
-    ta : int
-        primer pair annealing temp
+    ta : float or int
+        primer pair annealing temp. NEB reports it to a tenth of a degree;
+        the local fallback is a whole degree.
 
     """
     seqpairs = [[primer1, primer2]]
@@ -271,7 +272,8 @@ def calculate_required_thermal_cyclers(
     amplicons: list, polymerase: str, elong_time_max_diff=15
 ):
     """Determines the number of thermalcyclers that is needed
-    based on elongation time differences
+    based on elongation time differences and annealing temperatures,
+    the latter rounded to whole degrees.
 
     Parameters
     ----------
@@ -288,7 +290,9 @@ def calculate_required_thermal_cyclers(
 
     amp_names = [amplicon.name for amplicon in amplicons]
     elong_times = [amplicon.annotations["elongation_time"] for amplicon in amplicons]
-    tas = [amplicon.annotations["ta " + polymerase] for amplicon in amplicons]
+    # NEB reports Ta to a tenth of a degree. Grouping on that would put 59.0 and
+    # 59.4 on separate machines, so compare whole degrees.
+    tas = [round(amplicon.annotations["ta " + polymerase]) for amplicon in amplicons]
     order = list(range(0, len(amplicons)))
 
     list_of_tuples = list(zip(amp_names, tas, elong_times, order))
