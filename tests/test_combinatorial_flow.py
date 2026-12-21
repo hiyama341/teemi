@@ -27,7 +27,9 @@ from pydantic import ValidationError
 import teemi.design.combinatorial as cb
 from teemi.design.combinatorial.flow import (
     GUIDE_SLOT,
+    CASSETTE_BY_METHOD,
     TOPOLOGY_BY_METHOD,
+    VECTOR_BY_METHOD,
     TRANSLATED_TYPES,
     FlowDocument,
     UndecidedPosition,
@@ -1358,28 +1360,29 @@ def test_an_expression_document_has_nothing_to_repair():
 # A deletion document -> one DesignSpec per guide
 # --------------------------------------------------------------------------- #
 
-#: Stand-ins for the cassette parts, long enough for a footprint to be found in
-#: each. FABRICATED, not the real promoter and ribozyme: what is checked below is
-#: that the declared order reaches the spec, which no real sequence would show
-#: better than a distinguishable one.
-CASSETTE_LIBRARY = {
-    "PRO_AFUM_U3": (
+#: Stand-ins for the five PCR fragments the vector closes from, long enough for a
+#: footprint to be found in each. FABRICATED, not the real AMA1 and cas9: what is
+#: checked below is that the declared order reaches the spec, which no real
+#: sequence would show better than a distinguishable one. The real ones are cut
+#: from pAC1935 by FLOW's scripts/build_invivo_fragments.py and run 383 to 5,507 bp.
+VECTOR_LIBRARY = {
+    "IVA_ESF_AMA1_PART1": (
         "ATCTTCGAATGTGATTCGCCTTCTAAATCCTAGAAATCGGCAGCCTTCTTTTCAATCCCG"
         "TCGCTGAACCAGCTTAGCCTTTAACAACGCTCTTAATCCTCCTCGCAGGCCTCCGTTAGT"
     ),
-    "TRNA_ANID_GLY": (
+    "IVA_ESF_AMA1_PART2_SGRNA1": (
         "GAGGTCGCGCCTTCTTGGGTCAATAAGAAAGCCGTGTTCGCCTTCGACTAGCACAGGTAT"
         "TGTTAGTAATACCGCCCGGTCAGCAAAGAGAGTGATACAGAACAGCGCAGTCAAAATCGC"
     ),
-    "SCAF_SPCAS9_FULL": (
+    "IVA_ESF_SGRNA2_TTRPC": (
         "ATGAAGTAGCGCCGCGGTAGCCGCCAAGCGACAATGGGCTCGTGGGCGATTGGTCACATA"
         "ATGGTAGGCTATGCCTCCCGTCTGTGCCGCCTTAGTCTGCTATGGCAAGACCGGATACAT"
     ),
-    "RIBO_HDV_NOD": (
+    "IVA_ESF_PYRG": (
         "CTGAATGAAGTACACTCTGGTATTGGAAGTTGCGTACGTCCACAGAGCGCAGTTTACAGA"
         "GCGCACCCCGTAAATGAGCGCCGCAAGTATCCCTCTGAGTAGTATGTTCCCGGGTATAAT"
     ),
-    "TER_ANID_TRPC": (
+    "IVA_ESF_CAS9": (
         "CGGTTTACAAGTCGAAAAATCCCGAACACGGACGCGAGATTTGCTGTCGCAAATCGCCCC"
         "GATCAGAGCTCCTTTTATGGTCGCGAAAGACGGGTGAATCTAACTATTGCCTGCTTGTCA"
     ),
@@ -1407,33 +1410,61 @@ def test_a_method_with_no_cassette_says_which_fact_is_missing(method, names):
     raw = _invivo(repair={"kind": "none"})
     raw["method"] = method
     with pytest.raises(UnhonouredSetting) as refused:
-        deletion_specs(raw, library=CASSETTE_LIBRARY, genome=_repair_genome("T_0001"))
+        deletion_specs(raw, library=VECTOR_LIBRARY, genome=_repair_genome("T_0001"))
     assert refused.value.setting == "method"
     assert names in str(refused.value)
 
 
-def test_the_cassette_reaches_the_spec_in_the_order_flow_declares():
+def test_the_vector_is_fragments_where_the_cassette_is_parts():
+    """Two declarations of two different things, for the one method that has both.
+
+    CASSETTE_BY_METHOD mirrors FLOW's `Method.cassette` and says what the sgRNA
+    cassette contains, which is what the app renders. VECTOR_BY_METHOD says what
+    goes in the tube. Confusing them is what made this route linear for a fortnight.
+    """
+    assert set(VECTOR_BY_METHOD) == set(CASSETTE_BY_METHOD) == {"gd-invivo"}
+    vector = VECTOR_BY_METHOD["gd-invivo"]
+    assert vector.count(GUIDE_SLOT) == 1
+    fragments = [e for e in vector if e != GUIDE_SLOT]
+    assert len(fragments) == 5
+    assert all(e.startswith("IVA_ESF_") for e in fragments)
+    # And no cassette element has been left in it: a part id here would be an id
+    # FLOW resolves out of its parts CSVs, which hold no fragment.
+    assert not set(vector) & set(CASSETTE_BY_METHOD["gd-invivo"]) - {GUIDE_SLOT}
+
+
+def test_the_guide_sits_between_the_two_sgrna_fragments():
+    """The 60 bp fusion tag is tRNA-20 . guide . scaffold-20, so the slot belongs
+    between the fragment that ends at the tRNA and the one that starts at the
+    scaffold -- not at either end of the vector, where it would have one neighbour."""
+    vector = VECTOR_BY_METHOD["gd-invivo"]
+    at = vector.index(GUIDE_SLOT)
+    assert vector[at - 1] == "IVA_ESF_AMA1_PART2_SGRNA1"
+    assert vector[at + 1] == "IVA_ESF_SGRNA2_TTRPC"
+
+
+def test_the_vector_reaches_the_spec_in_the_order_flow_declares():
     plans, _ = deletion_specs(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     assert len(plans) == 1
     ids = [position.id for position in plans[0].spec.positions]
     assert ids == [
-        "PRO_AFUM_U3",
-        "TRNA_ANID_GLY",
+        "IVA_ESF_AMA1_PART1",
+        "IVA_ESF_AMA1_PART2_SGRNA1",
         "T_0001_1_protospacer",
-        "SCAF_SPCAS9_FULL",
-        "RIBO_HDV_NOD",
-        "TER_ANID_TRPC",
+        "IVA_ESF_SGRNA2_TTRPC",
+        "IVA_ESF_PYRG",
+        "IVA_ESF_CAS9",
     ]
 
 
 def test_the_guide_is_what_fills_the_protospacer_slot():
     plans, _ = deletion_specs(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     plan_one = plans[0]
@@ -1441,8 +1472,8 @@ def test_the_guide_is_what_fills_the_protospacer_slot():
     assert slot.parts[0].source.sequence == plan_one.guide.spacer
     # And every other position is the library's own sequence, unaltered.
     for position in plan_one.spec.positions:
-        if position.id in CASSETTE_LIBRARY:
-            assert position.parts[0].source.sequence == CASSETTE_LIBRARY[position.id]
+        if position.id in VECTOR_LIBRARY:
+            assert position.parts[0].source.sequence == VECTOR_LIBRARY[position.id]
 
 
 def test_the_guide_rides_in_the_tails_rather_than_being_amplified():
@@ -1451,7 +1482,7 @@ def test_the_guide_rides_in_the_tails_rather_than_being_amplified():
     the primers that join the elements either side of it."""
     plans, _ = deletion_specs(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     slot = next(p for p in plans[0].spec.positions if p.id.endswith(GUIDE_SLOT))
@@ -1459,13 +1490,17 @@ def test_the_guide_rides_in_the_tails_rather_than_being_amplified():
     assert [p.in_tail for p in plans[0].spec.positions].count(True) == 1
 
 
-def test_the_spec_is_linear_because_it_is_the_insert_and_not_the_vector():
+def test_the_spec_is_circular_because_it_is_the_vector():
+    """It was linear while the spec was only the cassette, which was while
+    pAC1935 was missing and a fragment could not be written down. With the
+    template in hand the five fragments close, and the junction cas9 makes back
+    to AMA1-part1 is a primer tail like the other four."""
     plans, _ = deletion_specs(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
-    assert plans[0].spec.design.topology == "linear"
+    assert plans[0].spec.design.topology == "circular"
 
 
 def test_every_guide_is_its_own_plasmid_and_they_share_one_repair():
@@ -1475,7 +1510,7 @@ def test_every_guide_is_its_own_plasmid_and_they_share_one_repair():
             genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
             repair={"kind": "arms", "arm_length_bp": 150},
         ),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     assert len(plans) == 3
@@ -1484,15 +1519,15 @@ def test_every_guide_is_its_own_plasmid_and_they_share_one_repair():
     assert plans[0].repair.kind == "arms"
 
 
-def test_a_cassette_part_the_library_lacks_names_the_method():
-    short = {k: v for k, v in CASSETTE_LIBRARY.items() if k != "RIBO_HDV_NOD"}
+def test_a_fragment_the_library_lacks_names_the_method():
+    short = {k: v for k, v in VECTOR_LIBRARY.items() if k != "IVA_ESF_PYRG"}
     with pytest.raises(UnknownPart) as missing:
         deletion_specs(
             _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
             library=short,
             genome=_repair_genome("T_0001"),
         )
-    assert missing.value.part_id == "RIBO_HDV_NOD"
+    assert missing.value.part_id == "IVA_ESF_PYRG"
     assert "gd-invivo" in str(missing.value)
 
 
@@ -1501,7 +1536,7 @@ def test_the_assembly_settings_reach_the_spec():
     which is why that translation is one function now."""
     plans, _ = deletion_specs(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     primer_design = plans[0].spec.primer_design
@@ -1519,7 +1554,7 @@ def test_the_diversify_route_still_needs_a_cassette_for_its_site():
             genes=[],
             repair={"kind": "none"},
         ),
-        library={**CASSETTE_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+        library={**VECTOR_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
     )
     assert len(plans) == 1
     assert plans[0].guide.source == "PS_SITE_1"
@@ -1532,7 +1567,7 @@ def test_the_run_wide_order_sheet_prints_a_shared_oligo_once():
     plans, _ = plan_deletion(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
                 repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
         offline=True,
     )
@@ -1555,7 +1590,7 @@ def test_the_order_sheet_drops_the_columns_that_mean_one_design():
     plans, _ = plan_deletion(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
                 repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
         offline=True,
     )
@@ -1572,7 +1607,7 @@ def test_an_unplanned_run_has_no_order_sheet():
     specs, _ = deletion_specs(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
                 repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     assert deletion_primer_dataframe(specs).empty
@@ -1584,7 +1619,7 @@ def test_the_guide_sheet_has_one_row_per_selected_guide():
             genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
             repair={"kind": "none"},
         ),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     frame = guide_dataframe(plans)
@@ -1603,7 +1638,7 @@ def test_a_library_guide_leaves_the_scored_columns_empty():
     plans, _ = deletion_specs(
         _invivo(route="diversify", site_ids=["PS_SITE_1"], genes=[],
                 repair={"kind": "none"}),
-        library={**CASSETTE_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+        library={**VECTOR_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
     )
     row = guide_dataframe(plans).iloc[0]
     assert row["source"] == "PS_SITE_1"
@@ -1618,16 +1653,16 @@ def test_the_guide_sheet_says_nothing_about_feasibility_until_it_is_planned():
     made = _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
                    repair={"kind": "none"})
     genome = _repair_genome("T_0001")
-    specs, _ = deletion_specs(made, library=CASSETTE_LIBRARY, genome=genome)
+    specs, _ = deletion_specs(made, library=VECTOR_LIBRARY, genome=genome)
     assert guide_dataframe(specs)["feasible"].isna().all()
-    plans, _ = plan_deletion(made, library=CASSETTE_LIBRARY, genome=genome, offline=True)
+    plans, _ = plan_deletion(made, library=VECTOR_LIBRARY, genome=genome, offline=True)
     assert list(guide_dataframe(plans)["feasible"]) == [True]
 
 
 def test_planning_fills_in_the_result():
     plans, _ = plan_deletion(
         _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
         offline=True,
     )
@@ -1642,7 +1677,7 @@ def test_planning_fills_in_the_result():
 
 def test_an_expression_document_is_not_a_deletion_to_specify():
     with pytest.raises(UnplannedTask):
-        deletion_specs(document(PLASMID), library=CASSETTE_LIBRARY)
+        deletion_specs(document(PLASMID), library=VECTOR_LIBRARY)
 
 
 # --------------------------------------------------------------------------- #
@@ -1850,7 +1885,7 @@ def test_the_checking_pair_rides_on_every_design_for_that_gene():
             repair={"kind": "none"},
             checking_primers=_checking(flanking_bp=200),
         ),
-        library=CASSETTE_LIBRARY,
+        library=VECTOR_LIBRARY,
         genome=_repair_genome("T_0001"),
     )
     assert len(plans) == 2

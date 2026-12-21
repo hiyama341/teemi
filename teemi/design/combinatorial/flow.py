@@ -76,6 +76,7 @@ from teemi.design.combinatorial.spec import DesignSpec, load_spec
 __all__ = [
     "Arm",
     "CASSETTE_BY_METHOD",
+    "VECTOR_BY_METHOD",
     "CheckingPair",
     "CAS_TYPE_BY_NUCLEASE",
     "DeletionPlan",
@@ -152,6 +153,36 @@ CASSETTE_BY_METHOD = {
         "SCAF_SPCAS9_FULL",
         "RIBO_HDV_NOD",
         "TER_ANID_TRPC",
+    ),
+}
+
+#: The PCR fragments a method's plasmid is assembled from, in the order they sit
+#: on the closed circle, with :data:`GUIDE_SLOT` where the design's own guide
+#: goes. The entries are fragment ids, which FLOW resolves out of
+#: ``data/external/fungal/fragments/`` rather than out of its parts CSVs.
+#:
+#: THE VECTOR, NOT THE CASSETTE, and the difference is what this route took a
+#: while to get right. :data:`CASSETTE_BY_METHOD` says what the sgRNA cassette
+#: contains and is what FLOW's method card renders; this says what goes in the
+#: tube. A cassette spec is linear and is only the insert; this closes.
+#:
+#: FIVE FRAGMENTS, WHERE JARCZYNSKA 2022 PUBLISHES FOUR. Table S1 gives pAC1935
+#: as ``cas9-Af_pyrG-AMA1::Af_U3p-tRNA-yA-sgRNA1-HDV-An_TtrpC``, so cas9 sits
+#: between the cassette and the marker, while Figure S10A draws the assembled
+#: vector with Af_pyrG first. The assembly reorders the two, and Table S3 has no
+#: reverse primer between the scaffold and An_PTEF1 -- so the published
+#: ``sgRNA-part2::Af_pyrG`` can only stop 7.5 kb downstream past cas9, and the
+#: circle then closes with Ptef1-cas9-Ttef1 twice, pyrG caught between the copies
+#: of a 5,506 bp direct repeat. Splitting that fragment at the An_TtrpC end costs
+#: one primer and nothing else: see ESF_CRISPR_FRAGMENTS.md in FLOW.
+VECTOR_BY_METHOD = {
+    "gd-invivo": (
+        "IVA_ESF_AMA1_PART1",
+        "IVA_ESF_AMA1_PART2_SGRNA1",
+        GUIDE_SLOT,
+        "IVA_ESF_SGRNA2_TTRPC",
+        "IVA_ESF_PYRG",
+        "IVA_ESF_CAS9",
     ),
 }
 
@@ -1449,10 +1480,15 @@ def repairs_for(
     return tuple(repairs), tuple(notes)
 
 
-def _cassette_for(method: str) -> Tuple[str, ...]:
-    """The cassette a method builds, or why it has none."""
-    if method in CASSETTE_BY_METHOD:
-        return CASSETTE_BY_METHOD[method]
+def _vector_for(method: str) -> Tuple[str, ...]:
+    """The fragments a method's plasmid is assembled from, or why it has none.
+
+    The refusals are still phrased about the cassette, because that is what is
+    missing: a method whose cassette cannot be written down has no vector to
+    write down either, and naming the cassette says which fact is absent.
+    """
+    if method in VECTOR_BY_METHOD:
+        return VECTOR_BY_METHOD[method]
     raise UnhonouredSetting(
         "method",
         CASSETTE_BLOCKED_BY_METHOD.get(
@@ -1480,8 +1516,10 @@ def deletion_specs(
     Parameters
     ----------
     library : Mapping[str, str]
-        ``part_id`` to DNA. Every cassette element is resolved through it, so
-        the sequences come from the same library the guides were chosen from.
+        ``part_id`` to DNA, and fragment id to DNA: every element of
+        :data:`VECTOR_BY_METHOD` is resolved through it, so the sequences come
+        from the same library the guides were chosen from. FLOW merges its
+        ``fragments/`` records into this mapping for exactly that reason.
     genome : Dseqrecord, optional
         Passed to :func:`guides_for` and :func:`repairs_for`; fetched from the
         document's accession when both need one and neither was given it.
@@ -1505,15 +1543,21 @@ def deletion_specs(
 
     Notes
     -----
-    THE SPEC IS THE CASSETTE, NOT THE PLASMID, and it is linear. The ESF-CRISPR
-    plasmid is four PCR fragments fused in the host -- AMA1 in two halves, the
-    sgRNA cassette split across two of them, Af_pyrG and cas9 -- and two of those
-    four can only be amplified from pAC1935, which was never deposited. So the
-    whole plasmid cannot be specified from anything on hand, while the cassette
-    inside it can: it is the insert the user's own guide goes into, every element
-    of it resolves in the library, and it is what FLOW's method card declares.
+    THE SPEC IS THE PLASMID, and it is circular. It was the cassette and linear
+    until pAC1935 turned up -- the template every ESF-CRISPR fragment is
+    amplified from, which the paper never deposited and the authors supplied on
+    21 December 2026. Before it there was no way to say what was in a fragment,
+    only what was in the insert; with it the five fragments of
+    :data:`VECTOR_BY_METHOD` are molecules, and what closes in the host is a
+    vector rather than a cassette waiting for one.
+
+    Which means the junctions are now teemi's to design -- all five of them,
+    including the 60 bp one that carries the guide. A fragment here is the
+    template span between its primers' anchors with the tails trimmed off,
+    because a tail IS a junction and the junctions change with the guide.
     ``data/external/fungal/ESF_CRISPR_FRAGMENTS.md`` in the app's repository is
-    where the four-fragment architecture is written down.
+    where the five-fragment architecture is written down, and
+    ``scripts/build_invivo_fragments.py`` is what cuts the fragments.
     """
     doc = (
         document
@@ -1523,7 +1567,7 @@ def deletion_specs(
     if doc.task != "gene-deletion":
         raise UnplannedTask(doc.task, doc.method)
 
-    cassette = _cassette_for(doc.method)
+    vector = _vector_for(doc.method)
     policy = dict(policy or {})
 
     if genome is None and doc.target.route == "gene":
@@ -1545,7 +1589,7 @@ def deletion_specs(
         seen[guide.locus_tag] = seen.get(guide.locus_tag, 0) + 1
         number = seen[guide.locus_tag]
         positions = []
-        for element in cassette:
+        for element in vector:
             if element == GUIDE_SLOT:
                 # THE GUIDE RIDES IN THE TAILS. A spacer is 20 bp and pydna
                 # cannot design a footprint onto 20 bp at any sensible Tm, so a
@@ -1571,7 +1615,7 @@ def deletion_specs(
                 )
                 continue
             if element not in library:
-                raise UnknownPart(element, f"method {doc.method!r} cassette")
+                raise UnknownPart(element, f"method {doc.method!r} vector")
             positions.append(
                 {
                     "id": element,
@@ -1590,11 +1634,11 @@ def deletion_specs(
         raw: Dict[str, object] = {
             "design": {
                 "name": f"{doc.method} {guide.locus_tag} guide {number}",
-                # Linear, because this is the insert and not the vector: the
-                # cassette is carried in a plasmid that closes elsewhere, so a
-                # circular spec would ask for a junction between the terminator
-                # and the promoter that nothing makes.
-                "topology": "linear",
+                # Circular, because this IS the vector. Every junction in it
+                # is made by a primer tail, the closing one included: cas9 ends
+                # in 50 bp of homology to AMA1-part1, which is oKST_337's tail
+                # in the paper and teemi's to design here.
+                "topology": "circular",
                 "description": (
                     f"{doc.task} / {doc.method} / {doc.organism.key} / "
                     f"{guide.locus_tag}"
