@@ -109,6 +109,11 @@ History
   measuring them calls acceptable. Unlike the ΔG floors this one reaches the
   oligos, since the split sweep evaluates GC when it decides which split to
   accept.
+- The order sheet shows ``GC_fraction (0-1)`` beside the length. It is the
+  whole tailed molecule, which is what the band above is read on, and it comes
+  from the same ``gc_fraction`` the check calls, so the column and the flag
+  cannot disagree about one sequence. Three decimals, because a count is not a
+  prediction but a 60-mer's GC still steps by 1/60.
 - An uploaded part is called by the name on its record. ``_sequence`` threw the
   record id away, so a part uploaded as ``KP2612_004875`` was called
   ``pos3_part`` in every primer and PCR row. ``_uploaded_id`` vets it, because a

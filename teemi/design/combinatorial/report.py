@@ -51,6 +51,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Uni
 import pandas as pd
 from pydantic import ValidationError
 from Bio.SeqFeature import CompoundLocation, SimpleLocation
+from Bio.SeqUtils import gc_fraction
 from pydna.dseqrecord import Dseqrecord
 
 from teemi.design.combinatorial.design import (
@@ -116,6 +117,7 @@ PRIMER_COLUMNS = (
     "direction",
     "n_uses",
     "length_nt",
+    "gc_fraction",
     "sequence",
     "footprint",
     "footprint_len",
@@ -182,6 +184,9 @@ COLUMN_LABELS = {
     "three_prime_dimer_dg": "three_prime_dimer_deltaG (kcal/mol)",
     "homodimer_dg_worst": "worst_primer_homodimer_deltaG (kcal/mol)",
     "primer3_clamped": "not_analysable_over_60nt",
+    # The range, because a bare 0.52 invites being read as 52 and the bounds
+    # it is judged against are fractions.
+    "gc_fraction": "GC_fraction (0-1)",
     # A bare column of ACGT does not say which end is which, and a footprint
     # read the wrong way round still looks like a primer.  Both of these are
     # the oligo's own orientation: the footprint is a literal suffix of the
@@ -363,6 +368,12 @@ class PrimerRecord:
             "used_as": ",".join(self.uses),
             "sequence": self.sequence,
             "length_nt": len(self.sequence),
+            # The WHOLE tailed molecule, which is what `gc_fraction_min` and
+            # `gc_fraction_max` are read on -- see `check_primer`.  Derived
+            # here rather than stored, like the two lengths either side of it,
+            # and from the same function the check uses, so the column and the
+            # flag cannot disagree about one sequence.
+            "gc_fraction": gc_fraction(self.sequence),
             "footprint": self.footprint,
             "footprint_len": len(self.footprint),
             "footprint_tm_c": self.footprint_tm.celsius,
@@ -1444,7 +1455,11 @@ _PERCENT = frozenset({"hairpin_folded_at_ta"})
 #: Decimals a display column is rounded to, where the key convention does not
 #: already say.  Rounding is for the TABLES only: the records keep every digit,
 #: so a threshold is never compared against a rounded number.
-_DECIMALS = {"price": 2}
+#: ``gc_fraction`` is three because it is a count and not a prediction -- the
+#: digits are real -- but a 60-mer's GC steps by 1/60, so three decimals tell
+#: any two apart and sixteen only add noise beside bounds written as 0.2 and
+#: 0.8.
+_DECIMALS = {"price": 2, "gc_fraction": 3}
 
 #: Columns shown as whole degrees, with a tie going to the LOWER degree.
 #:
@@ -1637,7 +1652,8 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     every name that asked for it in ``used_as``, so it is ordered and paid for
     once.  ``footprint_Tm (C)`` is the annealing region and ``oligo_Tm (C)`` the
     whole tailed molecule, both from ``tm_engine``; ΔG is kcal/mol and more
-    positive is better.  ``not_analysable_over_60nt`` marks an oligo longer than
+    positive is better.  ``GC_fraction (0-1)`` is the whole molecule too, since
+    that is what its bounds are read on.  ``not_analysable_over_60nt`` marks an oligo longer than
     primer3 will align: it is ordered exactly as designed, but its ΔG and
     structure Tm describe only its 3'-most 60 bases, so they bound the structure
     rather than read the whole molecule.  ``flagged_by`` names the bounds it
