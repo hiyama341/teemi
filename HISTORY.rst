@@ -1,8 +1,8 @@
 History
 -------
 
-Unreleased
-~~~~~~~~~~
+1.4.1 (2026-12-22)
+~~~~~~~~~~~~~~~~~~
 
 - The IDT order sheet now writes each oligo's synthesis scale from its own
   length, instead of ``25nm`` on every row. IDT's 25 nmol scale synthesises
