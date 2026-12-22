@@ -43,6 +43,28 @@ Unreleased
   ``idt.DEFAULT_SCALE`` is now read off the foot of the ladder rather than
   written out again, and means the smallest scale rather than the scale every
   row gets.
+- A hairpin whose stem closes over a primer's 3' end is now REPORTED, as a
+  ``warning`` diagnostic with code ``hairpin_blocks_3prime``. The tables have
+  carried a ``hairpin_blocks_3prime`` column since the structure numbers
+  landed, but no bound reads it, so a primer whose 3' end sits inside a stem
+  was marked in the primer and PCR tables and silent in the diagnostics --
+  while ``01_SUMMARY.txt`` named every one of them under "worth a second look"
+  with no threshold at all. The two surfaces disagreed about the same primer.
+  It is gated on the share of molecules holding the stem at the Ta that oligo
+  will actually see, which is ``PrimerRecord.anneal_ta``, the coolest of its
+  uses and so the most folded it ever gets. Ungated it fires on stems melting
+  thirty degrees under Ta, which is real geometry over a population that is not
+  there. The column still marks every one of them, gate or no gate.
+- ``design.FOLDED_SHARE_WORTH_SAYING`` is that gate, a quarter, which
+  ``export.py``'s folded listing was already using as a literal and now shares.
+  It is NOT a bound: nothing is rejected for it and no spec can set it, which
+  is why it sits beside ``folded_fraction`` rather than in ``Constraints``.
+  Nothing a design produces changes -- no sequence, no number, no verdict --
+  only the diagnostics list gains entries. It is deliberately not nested with
+  ``hairpin_tm_vs_anneal``: that bound compares the stem against the primer's
+  OWN footprint, while the folded share is read at the pair's Ta, which the
+  cooler footprint sets, so a stem melting below its own primer can still hold
+  a third of the molecules at the temperature the reaction runs at.
 
 1.4.0 (2026-12-22)
 ~~~~~~~~~~~~~~~~~~
