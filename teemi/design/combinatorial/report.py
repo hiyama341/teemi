@@ -56,6 +56,7 @@ from pydna.dseqrecord import Dseqrecord
 
 from teemi.design.combinatorial.design import (
     BLOCKING_BOUNDS,
+    FOLDED_SHARE_WORTH_SAYING,
     STRUCTURE_BOUNDS,
     Diagnostic,
     apply_slot_flags,
@@ -881,6 +882,39 @@ def plan(
             for violation in primer.violations
         ]
     )
+    # A hairpin whose stem closes over the 3' end is one a polymerase cannot
+    # extend through, and no bound catches it: `hairpin_dg_min` asks how deep
+    # the structure is and `hairpin_tm_vs_anneal` how hot, neither of them
+    # which base it holds.  So it is reported rather than enforced.
+    #
+    # Gated on the folded share at the Ta this oligo will actually see, which
+    # is the coolest of its uses and so the most folded it ever gets.  Ungated
+    # it fires on a stem with a Tm thirty degrees under Ta -- real geometry
+    # over a population that is not there -- and a warning that is usually
+    # nothing teaches people to ignore the one that is something.  The column
+    # `hairpin_3prime_paired` still marks every one of them, gate or no gate,
+    # for whoever is reading the table rather than the warnings.
+    occluded = [
+        Diagnostic(
+            severity="warning",
+            code="hairpin_blocks_3prime",
+            message=(
+                f"{primer.label}: a hairpin stem closes over the 3' end and "
+                f"{primer.structures.folded_at(primer.anneal_ta):.0%} of the "
+                f"molecules hold it at Ta {primer.anneal_ta:.0f} C (measured "
+                "by primer3); a polymerase cannot extend through it"
+            ),
+            # Only when it is one real part, as the breaches above: a shared
+            # molecule's composite id matches no Part.id anywhere.
+            part_id=primer.part_ids[0] if len(primer.part_ids) == 1 else None,
+            primer_id=primer.id,
+        )
+        for primer in primers
+        if primer.structures.hairpin_3prime_paired
+        and primer.anneal_ta is not None
+        and primer.structures.folded_at(primer.anneal_ta)
+        > FOLDED_SHARE_WORTH_SAYING
+    ]
     unreachable = [
         Diagnostic(severity="warning", code="neb_unreachable", message=message)
         for message in engine.failures + batch_failures
@@ -894,6 +928,7 @@ def plan(
             + layout.diagnostics
             + tuple(diagnostics)
             + tuple(breaches)
+            + tuple(occluded)
             + verification_diagnostics
             + tuple(unreachable)
         ),
