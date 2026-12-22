@@ -28,6 +28,7 @@ from teemi.design.combinatorial.report import (
 )
 from teemi.design.combinatorial.design import (
     BLOCKING_BOUNDS,
+    FOLDED_SHARE_WORTH_SAYING,
     STRUCTURE_BOUNDS,
 )
 from teemi.design.combinatorial.spec import ID_SEPARATOR
@@ -669,6 +670,69 @@ def test_the_folded_fraction_is_shown_as_the_percentage_it_is(result):
         assert primer.anneal_ta is not None, label
         fraction = primer.structures.folded_at(primer.anneal_ta)
         assert shown == pytest.approx(round(fraction * 100, 1))
+
+
+def test_a_stem_over_the_3_prime_end_is_warned_about_when_enough_of_it_folds():
+    """The warning the column alone could not give, and nothing else gives.
+
+    ``p002``'s footprint carries an inverted repeat that closes over its 3'
+    end.  Nothing in the bounds objects: the stem melts below this primer's own
+    footprint, so ``hairpin_tm_vs_anneal`` passes, and its dG clears the floor
+    -- this spec comes back with NO other diagnostic at all, which is the whole
+    point of the check.  What makes it worth saying is the pair: Ta is the
+    COOLER footprint's, 3 C over an AT-rich partner, and at that temperature
+    nearly a third of the molecules are holding a stem a polymerase cannot
+    extend through.
+    """
+    hot = (
+        "GACACGAGCTACTGTTCTAGGGCGCGCCAACTAAGGCGCGCCTTCGAAATTAGCATGTTTGT"
+        "TCTCAGAACACATGACGGGGATAGAATCATGGCGTGCGCTATCGTCACGGATAGACCCGAAAAGC"
+    )
+    cool = (
+        "ATCACTGTGACCAAACTTTATCTAGTTGATGAAATCTGCAATAGTGAAAAAGCATATTTTTGT"
+        "CTTTTGACGTTTCATTTGTAACCGATAATCTAAGGTATAAATACATTTAAATTCTAT"
+    )
+    result = plan(
+        {
+            "design": {"name": "a stem over the 3' end"},
+            "positions": [
+                {
+                    "id": slot,
+                    "parts": [
+                        {"id": slot, "source": {"type": "inline", "sequence": seq}}
+                    ],
+                }
+                for slot, seq in (("a", hot), ("b", cool))
+            ],
+            "primer_design": {"target_tm": 57.0, "junction": {"homology_length": 30}},
+        },
+        offline=True,
+    )
+    assert [d.code for d in result.diagnostics] == ["hairpin_blocks_3prime"]
+    note = result.diagnostics[0]
+    assert note.severity == "warning", "a prediction to look at, not a refusal"
+    assert note.primer_id, "the oligo is named, so the row can be found"
+    assert "31%" in note.message, "the share, at the Ta it was read at"
+    assert "measured by primer3" in note.message
+
+
+def test_a_stem_nothing_is_folded_into_stays_a_column_and_not_a_warning(result):
+    """The other half of the gate, and the reason there is one.
+
+    This library has a primer whose 3' end sits inside a stem melting 20 C
+    under its Ta: real geometry over a population that is not there.  It keeps
+    its mark in ``hairpin_blocks_3prime`` -- a reader going down the column
+    sees every one of them -- and says nothing in the warnings, where a line
+    that is usually nothing would cost the ones that are something.
+    """
+    quiet = [
+        primer
+        for primer in result.primers
+        if primer.structures.hairpin_3prime_paired
+        and primer.structures.folded_at(primer.anneal_ta) <= FOLDED_SHARE_WORTH_SAYING
+    ]
+    assert quiet, "nothing is being tested unless this library has one"
+    assert [d.code for d in result.diagnostics if d.code == "hairpin_blocks_3prime"] == []
 
 
 def test_a_pcr_row_carries_the_lengths_its_temperatures_were_taken_on(result):

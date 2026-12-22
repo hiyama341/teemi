@@ -106,6 +106,7 @@ __all__ = [
     "PRIMER3_TEMP_C",
     "GAS_CONSTANT",
     "folded_fraction",
+    "FOLDED_SHARE_WORTH_SAYING",
     "BLOCKING_BOUNDS",
     "Severity",
     "SlotMode",
@@ -182,6 +183,15 @@ def folded_fraction(dh: float, ds: float, celsius: float) -> float:
     k = math.exp(exponent)
     return k / (1 + k)
 
+
+#: The share of molecules holding a structure at Ta above which it is worth
+#: saying out loud.  A quarter of the primer tied up is a quarter less of it
+#: priming; below that the structure is drawn by primer3 and does not describe
+#: the population.  Not a bound -- nothing is rejected for it, and no spec can
+#: set it -- which is why it lives here beside :func:`folded_fraction` rather
+#: than in :class:`Constraints`.  The ΔG floors and ``hairpin_tm_vs_anneal``
+#: are the bounds; this is the threshold for mentioning what they let through.
+FOLDED_SHARE_WORTH_SAYING = 0.25
 
 #: The temperature primer3 evaluates dG at.  primer3's own default, kept because
 #: the kcal/mol ΔG floors were set against numbers measured at it.

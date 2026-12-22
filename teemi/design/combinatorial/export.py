@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from teemi.design.combinatorial import idt
+from teemi.design.combinatorial.design import FOLDED_SHARE_WORTH_SAYING
 from teemi.design.combinatorial.report import VariantPlan
 
 __all__ = [
@@ -963,7 +964,11 @@ def build_summary(
             "  structure may form.  Worth a look before ordering, not a reason to stop."
         )
 
-    folded = [p for p in primers if (p.get("hairpin_folded_at_ta") or 0) > 0.25]
+    folded = [
+        p
+        for p in primers
+        if (p.get("hairpin_folded_at_ta") or 0) > FOLDED_SHARE_WORTH_SAYING
+    ]
     blocked = [p for p in primers if p.get("hairpin_3prime_paired")]
     if folded or blocked:
         lines += ["", "WORTH A SECOND LOOK"]
