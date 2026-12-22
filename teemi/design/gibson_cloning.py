@@ -28,6 +28,7 @@ def find_up_dw_repair_templates(
     repair_templates: List[str],
     target_tm: int = 65,
     primer_calc_function: callable = primer_tm_neb,
+    arm_length_bp: int = 1000,
 ) -> List[dict]:
     """
     Find repair templates upstream and downstream of coding sequences in a genome.
@@ -42,6 +43,11 @@ def find_up_dw_repair_templates(
         The target melting temperature for the PCR primers. Default is 65°C.
     primer_calc_function : callable, optional
         A function to calculate the melting temperature of primers. Default is the NEB formula.
+    arm_length_bp : int, optional
+        How far into the genome each arm reaches, in base pairs. Default is 1000,
+        which is what this function used to fetch unconditionally -- its own
+        comments said 500, and the number is a parameter now because a caller
+        with a document that states an arm length had no way to say so.
 
     Returns
     -------
@@ -73,10 +79,18 @@ def find_up_dw_repair_templates(
                 start_location = int(feature.location.start)
                 end_location = int(feature.location.end)
 
-                # Fetch 500 upstream to start + end to 500 downstream
+                # Clamped at both ends: a gene within an arm's length of the
+                # start would otherwise slice from a negative index, which in
+                # Python reads from the far end of the genome and returns
+                # sequence from somewhere else entirely without failing.
+                up_start = max(0, start_location - arm_length_bp)
+                dw_end = min(len(genome.seq), end_location + arm_length_bp)
+
+                # Upstream of the CDS, and downstream of it: the arms flank the
+                # gene, so what recombines them together deletes the whole of it.
                 repair_up = primer_design(
                     Dseqrecord(
-                        str(genome.seq[start_location - 1000 : start_location]),
+                        str(genome.seq[up_start:start_location]),
                         name=f"Repair_Template_UPSTREAM{feature.qualifiers['locus_tag'][0]}",
                     ),
                     target_tm=target_tm,
@@ -86,7 +100,7 @@ def find_up_dw_repair_templates(
                 # Fetch 500 downstream to start + end to 500 downstream
                 repair_dw = primer_design(
                     Dseqrecord(
-                        str(genome.seq[end_location : end_location + 1000]),
+                        str(genome.seq[end_location:dw_end]),
                         name=f"Repair_Template_Downstream{feature.qualifiers['locus_tag'][0]}",
                     ),
                     target_tm=target_tm,
@@ -105,9 +119,8 @@ def find_up_dw_repair_templates(
                     "tm_up_reverse_p": primer_calc_function(
                         str(repair_up.reverse_primer.seq)
                     ),
-                    "location_up_start": start_location - 1000,
+                    "location_up_start": up_start,
                     "location_up_end": start_location,
-                    ""
                     # dw repair
                     "dw_repair": repair_dw,
                     "dw_forwar_p": repair_dw.forward_primer,
@@ -119,7 +132,7 @@ def find_up_dw_repair_templates(
                         str(repair_dw.reverse_primer.seq)
                     ),
                     "location_dw_start": end_location,
-                    "location_dw_end": end_location + 1000,
+                    "location_dw_end": dw_end,
                 }
 
                 repair_DNA_templates.append(record)
@@ -425,3 +438,108 @@ def assemble_multiple_plasmids_with_repair_templates_for_deletion(
                         list_of_records.append(record)
 
     return list_of_records
+
+
+def checking_primers(
+    genome: SeqRecord,
+    locus_tags: List[str],
+    flanking_region: int = 500,
+    target_tm: int = 65,
+    primer_calc_function: callable = primer_tm_neb,
+    limit: int = 10,
+) -> List[dict]:
+    """Design one primer pair per locus tag for reading an edit afterwards.
+
+    A colony check, not an assembly PCR: the pair sits OUTSIDE the deleted
+    region, so one reaction tells the two genotypes apart by product length --
+    the whole gene shorter once it is gone.
+
+    THE CONVENTION IS streptocad's, read from `checking_primers` in
+    `streptocad/primers/primer_generation.py` at the commit FLOW pins for its
+    polymerase list (8d668bc253791e85cae03c3d2953ac158b628722), not inferred
+    from the name. `flanking_region` is measured from each CDS boundary
+    outwards, and the primers are designed against that whole span, so they
+    anneal at its two ends. Its defaults are kept: 500 bp, 65 C and a footprint
+    floor of 10. The Tm is 65 and not the 60 an assembly uses, because these are
+    two different reactions and making them agree would be inventing a number
+    neither library uses.
+
+    Parameters
+    ----------
+    genome : Bio.SeqRecord.SeqRecord
+        A SeqRecord carrying the sequence and its CDS features.
+    locus_tags : List[str]
+        The genes to design a pair for, each matched on a CDS `locus_tag`.
+    flanking_region : int
+        How far outside the deleted region each primer sits, in bp.
+    target_tm : int
+        The melting temperature to design to, in degrees Celsius.
+    primer_calc_function : callable
+        What reports a Tm, and what the design is driven by. Defaults to NEB's
+        model, as streptocad does; pass
+        `teemi.design.combinatorial.tm.local_tm` to stay off the network.
+    limit : int
+        The shortest footprint `primer_design` may settle for.
+
+    Returns
+    -------
+    List[dict]
+        One record per locus tag found, each with:
+
+            - name: the locus tag
+            - forward_primer / reverse_primer: Dseqrecord objects
+            - tm_forward / tm_reverse: their melting temperatures
+            - start / end: the span on the genome the pair brackets
+            - product_bp: what the pair amplifies from an UNEDITED genome
+            - deleted_product_bp: what it amplifies once the CDS is gone, which
+              is the two flanks alone
+            - clamped: True when the gene sits nearer a genome end than
+              `flanking_region`, so one flank is shorter than asked for and the
+              two lengths below are what the shorter span really gives
+
+    A locus tag with no CDS in the genome is left out rather than raised on, so
+    one missing gene does not lose the pairs for the others. Compare the names
+    against what was asked for to find it.
+    """
+    pairs = []
+    for feature in genome.features:
+        if feature.type != "CDS":
+            continue
+        tag = (feature.qualifiers.get("locus_tag") or [None])[0]
+        if tag not in locus_tags:
+            continue
+
+        cds_start = int(feature.location.start)
+        cds_end = int(feature.location.end)
+        # Clamped as streptocad clamps, and for the reason the repair templates
+        # above are: a negative index reads from the far end of the genome.
+        start = max(0, cds_start - flanking_region)
+        end = min(len(genome.seq), cds_end + flanking_region)
+
+        span = primer_design(
+            Dseqrecord(str(genome.seq[start:end]), name=f"{tag}_checking"),
+            target_tm=target_tm,
+            limit=limit,
+            tm_func=primer_calc_function,
+        )
+        span.forward_primer.name = f"{tag}_fwd_checking_primer"
+        span.reverse_primer.name = f"{tag}_rev_checking_primer"
+
+        pairs.append(
+            {
+                "name": tag,
+                "forward_primer": span.forward_primer,
+                "reverse_primer": span.reverse_primer,
+                "tm_forward": primer_calc_function(str(span.forward_primer.seq)),
+                "tm_reverse": primer_calc_function(str(span.reverse_primer.seq)),
+                "start": start,
+                "end": end,
+                "product_bp": end - start,
+                # The two flanks alone: what is left to amplify once the CDS
+                # between them has gone.
+                "deleted_product_bp": (cds_start - start) + (end - cds_end),
+                "clamped": start > cds_start - flanking_region
+                or end < cds_end + flanking_region,
+            }
+        )
+    return pairs

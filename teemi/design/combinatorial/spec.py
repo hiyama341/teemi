@@ -195,6 +195,54 @@ class Position(_Frozen):
     3' end.  The junction takes all its homology from the downstream part's
     forward primer."""
 
+    on_hand: bool = False
+    """The primers for this part are already held, so keep them off the order
+    sheet.
+
+    A fact about the freezer and nothing else.  The part is designed, amplified
+    and verified exactly as it would be otherwise, and its PCR is still on the
+    worklist with both oligos named; what changes is that those oligos are not
+    among the molecules to buy, and do not enter :attr:`DesignResult.price`.
+    Two flanks shared across a library of variants are ordered once and reused
+    for every run after the first, and before this there was no way to say so.
+
+    It is not :attr:`ordered`, which buys a part as a synthetic fragment and
+    designs no primers for it at all, and it is not a way to leave a fragment
+    out of the build: the molecule is still in the tube and the assembly is
+    still simulated over it.
+
+    Only slots with primers of their own can carry it, which rules out
+    :attr:`in_tail` and :attr:`ordered`.  An oligo serving a slot that is on
+    hand AND one that is not stays on the sheet, since it still has to be
+    bought."""
+
+    fragment_on_hand: bool = False
+    """The amplicon itself is already held, so its PCR is not run either.
+
+    One step past :attr:`on_hand`, about the same freezer: that one says the
+    two oligos are in the box, this one says the product they make is.  The
+    reaction therefore leaves the worklist, and with nothing left to make with
+    them the oligos leave the order sheet, the price and the oligo-use list as
+    well -- everything :attr:`on_hand` does, and the reaction besides.
+
+    WHAT DOES NOT CHANGE IS THE DESIGN.  The fragment is still designed, still
+    given the ends its primers would give it, still carries its homology and is
+    still assembled into the construct and simulated there, exactly as an
+    amplified one is.  The molecule in the tube is the same molecule; the only
+    claim is that it is already in the tube.  Two shared flanks made once and
+    kept are the case it is for: the library's own fragment is amplified every
+    run, and they are not.
+
+    It is a claim about a freezer and nothing checks it.  A fragment kept from
+    an earlier run fits only while the design either side of it is unchanged:
+    move a neighbour, or change ``homology_length``, and the ends it needs move
+    with it while the tube does not.
+
+    Needs a slot with a PCR of its own to skip, which rules out
+    :attr:`in_tail` and :attr:`ordered`, and exactly one part at the slot: a
+    fragment that is already made is one specific molecule, not a choice
+    between 142 of them."""
+
     drop_start: bool = False
     """Drop this part's own start codon, as a CDS downstream of a signal
     peptide does to keep one ATG across the fusion."""
@@ -327,7 +375,12 @@ class Constraints(_Frozen):
     The ``*_dg`` floors and ``*_tm`` ceilings are primer3 numbers for the
     **complete** primer including its tail, in kcal/mol (primer3 reports ΔG in
     cal/mol; the conversion happens once, at that boundary).  More positive ΔG is
-    better.  :attr:`three_prime_dimer_dg_min` is primer3's ``calc_end_stability``
+    better.  The two dimer floors are IDT's published figure for the
+    OligoAnalyzer tool -- "the ΔG value be more than -9 for self-dimers and
+    hetero-dimers" -- and :attr:`hairpin_dg_min` did not move with them because
+    that page gives hairpins a Tm rule and no ΔG number at all, which
+    :attr:`structure_tm_margin_c` is already the bound for.
+    :attr:`three_prime_dimer_dg_min` is primer3's ``calc_end_stability``
     and is not nested with :attr:`heterodimer_dg_min`: a duplex that occludes the
     3' end is the one a polymerase extends into a primer dimer, and the two are
     scored under different alignment rules.
@@ -344,8 +397,8 @@ class Constraints(_Frozen):
     footprint_tm_window: TmWindow = TmWindow(min=52.0, max=72.0)
     pair_tm_delta_max: float = Field(default=4.0, ge=0.0, le=40.0)
     hairpin_dg_min: float = Field(default=-6.0, le=0.0)
-    homodimer_dg_min: float = Field(default=-6.0, le=0.0)
-    heterodimer_dg_min: float = Field(default=-6.0, le=0.0)
+    homodimer_dg_min: float = Field(default=-9.0, le=0.0)
+    heterodimer_dg_min: float = Field(default=-9.0, le=0.0)
     three_prime_dimer_dg_min: float = Field(default=-9.0, le=0.0)
     in_tail_max_bp: Optional[int] = Field(default=None, ge=0)
     """An EXTRA cap on what may ride in the primer tails; ``None`` for none.
@@ -398,8 +451,19 @@ class Constraints(_Frozen):
     choice to order longer oligos and read their ΔG as describing the 3' end
     only."""
 
-    gc_fraction_min: float = Field(default=0.25, ge=0.0, le=1.0)
-    gc_fraction_max: float = Field(default=0.75, ge=0.0, le=1.0)
+    gc_fraction_min: float = Field(default=0.2, ge=0.0, le=1.0)
+    gc_fraction_max: float = Field(default=0.8, ge=0.0, le=1.0)
+    """The band primer3 itself works to, rather than a tighter one of our own.
+
+    ``pr_set_default_global_args`` in ``libprimer3.c`` sets ``min_gc`` 20.0 and
+    ``max_gc`` 80.0 -- read from the vendored source at primer3-py 2.4.0, lines
+    685 and 687, and the same pair again for the oligo args.  Since every
+    structure number in this class is primer3's, a GC band narrower than
+    primer3's would flag primers the engine measuring them calls acceptable,
+    which is the same objection that moved the dimer floors to IDT's figure.
+
+    It is a flag and not a blocker either way: GC fraction is a property of the
+    molecule and ``BLOCKING_BOUNDS`` holds only ``primer_len_max``."""
 
     @model_validator(mode="after")
     def _gc_ordered(self) -> "Constraints":
@@ -509,8 +573,34 @@ class DesignSpec(_Frozen):
         ``no_tail_fwd`` and ``no_tail_rev`` each pin a junction's split to one
         end, so facing each other across one junction they ask for both ends at
         once.
+
+        ``on_hand`` keeps a slot's own two primers off the order sheet, and
+        ``fragment_on_hand`` keeps its reaction off the worklist too, so both
+        need a slot that has a PCR of its own: neither an ``in_tail`` nor an
+        ``ordered`` slot is amplified, and the oligos that carry them belong to
+        the neighbours.  ``fragment_on_hand`` needs one part at the slot as
+        well, since the tube in the freezer holds one sequence.
         """
         for position in self.positions:
+            for held, label in (
+                (position.on_hand, "on_hand"),
+                (position.fragment_on_hand, "fragment_on_hand"),
+            ):
+                if held and (position.in_tail or position.ordered):
+                    flag = "in_tail" if position.in_tail else "ordered"
+                    raise ValueError(
+                        f"position {position.id!r} is {label} and {flag}; a "
+                        f"{flag} slot is not amplified, so it has no primers "
+                        "of its own to keep off the order sheet and no "
+                        "reaction of its own to leave off the worklist"
+                    )
+            if position.fragment_on_hand and len(position.parts) != 1:
+                raise ValueError(
+                    f"position {position.id!r} is fragment_on_hand with "
+                    f"{len(position.parts)} variants; a fragment that is "
+                    "already made is one molecule, so the slot it sits at "
+                    "must have exactly one part"
+                )
             if position.in_tail and position.ordered:
                 raise ValueError(
                     f"position {position.id!r} is both in_tail and ordered; "

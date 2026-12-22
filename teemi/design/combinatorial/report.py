@@ -51,6 +51,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Uni
 import pandas as pd
 from pydantic import ValidationError
 from Bio.SeqFeature import CompoundLocation, SimpleLocation
+from Bio.SeqUtils import gc_fraction
 from pydna.dseqrecord import Dseqrecord
 
 from teemi.design.combinatorial.design import (
@@ -116,6 +117,7 @@ PRIMER_COLUMNS = (
     "direction",
     "n_uses",
     "length_nt",
+    "gc_fraction",
     "sequence",
     "footprint",
     "footprint_len",
@@ -182,6 +184,9 @@ COLUMN_LABELS = {
     "three_prime_dimer_dg": "three_prime_dimer_deltaG (kcal/mol)",
     "homodimer_dg_worst": "worst_primer_homodimer_deltaG (kcal/mol)",
     "primer3_clamped": "not_analysable_over_60nt",
+    # The range, because a bare 0.52 invites being read as 52 and the bounds
+    # it is judged against are fractions.
+    "gc_fraction": "GC_fraction (0-1)",
     # A bare column of ACGT does not say which end is which, and a footprint
     # read the wrong way round still looks like a primer.  Both of these are
     # the oligo's own orientation: the footprint is a literal suffix of the
@@ -310,13 +315,23 @@ class PrimerRecord:
     violations: Tuple[Violation, ...]
     price: float
     #: Position in the order sheet, from 1.  ``label`` renders it zero-padded
-    #: to three digits -- ``007`` -- because that is what gets said at a bench
-    #: and ``PRO_ANID_TEF1__gene_KP2612_000062_rv`` is not.
+    #: to three digits behind a ``p`` -- ``p007`` -- because that is what gets
+    #: said at a bench and ``PRO_ANID_TEF1__gene_KP2612_000062_rv`` is not.
     #:
-    #: Padded and a string, so it sorts and lines up in a column.  A
-    #: spreadsheet will read ``007`` as the number 7 and drop the padding on
-    #: paste, which costs nothing here but is worth knowing before a vendor
-    #: form is filled from one.
+    #: THE ``p`` IS WHAT KEEPS IT TEXT.  Padded and a string so it sorts and
+    #: lines up in a column, but a bare ``007`` is a number as far as a
+    #: spreadsheet is concerned, and pasting a column of them drops the padding
+    #: and leaves ``7`` on a vendor form.  A letter in front cannot be read as
+    #: a quantity by anything, which matters most at exactly the step where it
+    #: is copied out of here.
+    #:
+    #: ORDERED FIRST, HELD AFTER.  The numbers run down the construct as the
+    #: walk met each molecule, except that every ``on_hand`` molecule sorts to
+    #: the end -- so the order sheet, which is the oligos being bought, is
+    #: ``p001`` to ``pN`` with no gaps in it.  The alternative was numbering
+    #: strictly by the walk and letting the sheet skip, which reads as a
+    #: missing tube rather than as a shorter order.  Every table uses these
+    #: same labels, so nothing points at a number that is not there.
     #:
     #: A LABEL, NOT AN IDENTITY.  It is the molecule's position in *this* plan:
     #: deterministic, so the same spec always numbers the same way, but
@@ -341,11 +356,18 @@ class PrimerRecord:
     #: breach is reported as a diagnostic against its junction, where the split
     #: that caused it lives; the row still shows it either way.
     tailed: bool = False
+    #: Already held, so off the order sheet and out of the price.  True only
+    #: when EVERY part in :attr:`part_ids` sits at an ``on_hand`` slot: one
+    #: molecule can amplify several parts, and an oligo shared with a part
+    #: being ordered still has to be bought.  The reaction tables keep it,
+    #: which is what makes the worklist followable without it, and it is
+    #: numbered after everything being bought so the sheet stays consecutive.
+    on_hand: bool = False
 
     @property
     def label(self) -> str:
-        """``001``: short enough to say out loud."""
-        return f"{self.number:03d}"
+        """``p001``: short enough to say out loud, and not a number."""
+        return f"p{self.number:03d}"
 
     def to_dict(self) -> dict:
         return {
@@ -357,6 +379,12 @@ class PrimerRecord:
             "used_as": ",".join(self.uses),
             "sequence": self.sequence,
             "length_nt": len(self.sequence),
+            # The WHOLE tailed molecule, which is what `gc_fraction_min` and
+            # `gc_fraction_max` are read on -- see `check_primer`.  Derived
+            # here rather than stored, like the two lengths either side of it,
+            # and from the same function the check uses, so the column and the
+            # flag cannot disagree about one sequence.
+            "gc_fraction": gc_fraction(self.sequence),
             "footprint": self.footprint,
             "footprint_len": len(self.footprint),
             "footprint_tm_c": self.footprint_tm.celsius,
@@ -377,6 +405,10 @@ class PrimerRecord:
             "flag_severity": _flag_severity(self.violations),
             "violations": [v.to_dict() for v in self.violations],
             "price": self.price,
+            # Carried so a caller that prices or counts the oligos itself can
+            # leave out the ones nobody is buying.  The order sheet drops the
+            # key with the row.
+            "on_hand": self.on_hand,
         }
 
 
@@ -515,10 +547,16 @@ class VariantPlan:
     verification: Verification
     construct: Optional[Dseqrecord] = None
     #: Position in the library, from 1.  A variant id names every part it is
-    #: made of, which is precise and unquotable: "construct 014" is what gets
+    #: made of, which is precise and unquotable: "construct c014" is what gets
     #: written on a tube and said out loud, the same reason the primers are
     #: numbered.  Assigned in the order the variants come out of the spec, so
     #: it is stable for a given spec.
+    #:
+    #: ``c`` for the same reason the oligos take ``p``: a bare ``014`` in a
+    #: spreadsheet column is the number 14, and the padding that makes the
+    #: column line up is gone the moment it is pasted anywhere.  The two
+    #: letters also say which series a number belongs to, which ``p001`` beside
+    #: ``c001`` in a protocol could not before.
     number: int = 0
     #: The parts of this construct bought as synthetic fragments: assembled,
     #: but with no PCR and no primers, so they are deliberately NOT in
@@ -527,8 +565,8 @@ class VariantPlan:
 
     @property
     def label(self) -> str:
-        """The number as it is written: zero-padded, so it sorts."""
-        return f"{self.number:03d}"
+        """``c001``: zero-padded so it sorts, lettered so it stays text."""
+        return f"c{self.number:03d}"
 
     def to_dict(self) -> dict:
         return {
@@ -573,8 +611,13 @@ class DesignResult:
 
     @property
     def price(self) -> float:
-        """What the oligos cost at the spec's price per base."""
-        return sum(p.price for p in self.primers)
+        """What the oligos cost at the spec's price per base.
+
+        What is actually bought, so an ``on_hand`` molecule is not in it: it is
+        the order sheet's total, and quoting one that counts tubes already in
+        the freezer would be the same error as listing them.
+        """
+        return sum(p.price for p in self.primers if not p.on_hand)
 
     def raise_for_status(self) -> None:
         if not self.feasible:
@@ -634,7 +677,15 @@ class DesignResult:
                 + f", at {self.spec.primer_design.primer_conc_um:g} uM primer",
                 f"  {len(self.primers)} primers (longest {longest} nt), "
                 f"{len(self.pcrs)} PCRs, "
-                f"{self.price:.0f} {self.spec.objective.currency}",
+                f"{self.price:.0f} {self.spec.objective.currency}"
+                # The price is the sheet's, so the count it sits beside has to
+                # say how many of those primers are not on the sheet.
+                + (
+                    f" for {sum(1 for p in self.primers if not p.on_hand)}"
+                    " of them, the rest already held"
+                    if any(p.on_hand for p in self.primers)
+                    else ""
+                ),
                 # A second purchase, on its own line and without a price: an
                 # oligo price per base is not a fragment quote.
                 *(
@@ -1025,15 +1076,39 @@ def _primer_records(
                 price=len(sequence) * spec.objective.price_per_base,
                 tailed=sequence in tailed,
             )
+    # Keyed by PART id, which is what a primer carries: a slot's flag holds
+    # for every alternative at it, as every other slot flag does.  A slot whose
+    # FRAGMENT is already made is on hand here too: a reaction nobody runs is
+    # not a reason to buy its oligos.
+    on_hand_parts = {
+        part.id
+        for position in spec.positions
+        if position.on_hand or position.fragment_on_hand
+        for part in position.parts
+    }
+
+    def held(sequence: str) -> bool:
+        """Every part of a shared molecule has to be on hand before it is."""
+        return bool(on_hand_parts) and set(parts[sequence]).issubset(on_hand_parts)
+
     # Numbered in the order the walk first met each molecule, which follows the
-    # construct, so 001 is the first fragment's forward primer.  dict keeps
+    # construct, so p001 is the first fragment's forward primer.  dict keeps
     # insertion order, and the walk is deterministic, so the same spec numbers
     # the same way every run -- which is the only reason a number is safe to
     # write down at all.
+    #
+    # EXCEPT THAT HELD MOLECULES SORT TO THE END, which is what keeps the order
+    # sheet consecutive: it drops them, so numbering them last is the
+    # difference between a sheet running p001 to p004 and one reading p003,
+    # p004, p005, p006.  `sorted` on a bool is stable, so the walk's order
+    # survives inside each group.  Nothing is left pointing at a number that
+    # is not there, because every table takes its labels from here.
+    ordering = sorted(records.items(), key=lambda item: held(item[0]))
     oligos = tuple(
         replace(
             record,
             number=position,
+            on_hand=held(sequence),
             id=_shared_id(uses[sequence]),
             uses=tuple(uses[sequence]),
             # A shared molecule belongs to every part it amplifies, so the
@@ -1056,7 +1131,7 @@ def _primer_records(
                 else tuple(sorted({v.constraint for v in record.violations}))
             ),
         )
-        for position, (sequence, record) in enumerate(records.items(), start=1)
+        for position, (sequence, record) in enumerate(ordering, start=1)
     )
     return oligos, {name: record.id for record in oligos for name in record.uses}
 
@@ -1404,7 +1479,11 @@ _PERCENT = frozenset({"hairpin_folded_at_ta"})
 #: Decimals a display column is rounded to, where the key convention does not
 #: already say.  Rounding is for the TABLES only: the records keep every digit,
 #: so a threshold is never compared against a rounded number.
-_DECIMALS = {"price": 2}
+#: ``gc_fraction`` is three because it is a count and not a prediction -- the
+#: digits are real -- but a 60-mer's GC steps by 1/60, so three decimals tell
+#: any two apart and sixteen only add noise beside bounds written as 0.2 and
+#: 0.8.
+_DECIMALS = {"price": 2, "gc_fraction": 3}
 
 #: Columns shown as whole degrees, with a tie going to the LOWER degree.
 #:
@@ -1597,7 +1676,8 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     every name that asked for it in ``used_as``, so it is ordered and paid for
     once.  ``footprint_Tm (C)`` is the annealing region and ``oligo_Tm (C)`` the
     whole tailed molecule, both from ``tm_engine``; ΔG is kcal/mol and more
-    positive is better.  ``not_analysable_over_60nt`` marks an oligo longer than
+    positive is better.  ``GC_fraction (0-1)`` is the whole molecule too, since
+    that is what its bounds are read on.  ``not_analysable_over_60nt`` marks an oligo longer than
     primer3 will align: it is ordered exactly as designed, but its ΔG and
     structure Tm describe only its 3'-most 60 bases, so they bound the structure
     rather than read the whole molecule.  ``flagged_by`` names the bounds it
@@ -1606,6 +1686,14 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     avoids it, ``warning`` when none does.  ``full=True`` adds the structure Tm,
     the footprint sequence, the engine of each Tm and the breached bounds in
     full.
+
+    WHAT TO BUY, NOT WHAT TO RUN.  An oligo at an ``on_hand`` slot is already
+    held and is left out of this table, out of the IDT forms and out of
+    :attr:`DesignResult.price`, while staying in ``primer_uses_dataframe`` and
+    the PCR tables, which are the ones a bench follows.  Held molecules are
+    numbered after every molecule being bought, so this table runs ``p001`` to
+    ``pN`` unbroken and a row's number is its line on the order -- see
+    :attr:`PrimerRecord.number`.
 
     NEB ANSWERS IN WHOLE DEGREES, and its web form can show one more than its
     API for the same sequence at the same concentration -- the two round a
@@ -1618,7 +1706,13 @@ def primer_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFram
     """
     rows = []
     for primer in result.primers:
+        if primer.on_hand:
+            continue
         row = primer.to_dict()
+        # Every row left is one being ordered, so the column would say False
+        # all the way down.  It stays in the result JSON, where a caller can
+        # still tell which molecules were held.
+        row.pop("on_hand", None)
         # A name that has become a roll-call is summarised for the table only;
         # the row still carries the junctions in ``used_as``, and the result
         # JSON the name in full.
@@ -1649,6 +1743,7 @@ def primer_uses_dataframe(result: DesignResult) -> pd.DataFrame:
     that back out per row would mean parsing a junction name, which is how the
     name got mangled the last time anyone tried it.
     """
+    made = made_already(result)
     return pd.DataFrame(
         [
             {
@@ -1659,6 +1754,7 @@ def primer_uses_dataframe(result: DesignResult) -> pd.DataFrame:
                 "n_uses": len(primer.uses),
             }
             for primer in result.primers
+            if not _all_made_already(primer, made)
             for use in primer.uses
         ],
         columns=list(PRIMER_USE_COLUMNS),
@@ -1674,6 +1770,36 @@ PCR_WORKLIST_COLUMNS = (
     "reverse_primer",
     "amplicon_bp",
 )
+
+
+def made_already(result: DesignResult) -> frozenset:
+    """Parts whose fragment is already in the freezer, by part id.
+
+    ``fragment_on_hand`` is a claim about a tube, so what follows from it is
+    only ever subtraction: the reaction leaves the worklist and the PCR table,
+    and the two oligos that would have run it leave the oligo-use list, having
+    already left the order sheet with every other held oligo.  Nothing about
+    the design moves, which is why this is read where the tables are built
+    rather than carried on the records.
+    """
+    if result.spec is None:
+        return frozenset()
+    return frozenset(
+        part.id
+        for position in result.spec.positions
+        if position.fragment_on_hand
+        for part in position.parts
+    )
+
+
+def _all_made_already(primer: PrimerRecord, made: frozenset) -> bool:
+    """True when no reaction this oligo serves is one anybody runs.
+
+    The same rule the order sheet uses for a shared molecule, and for the same
+    reason: one oligo can prime several parts, so it is spent as long as ONE of
+    them is still amplified.
+    """
+    return bool(made) and set(primer.part_ids).issubset(made)
 
 
 def pcr_worklist_dataframe(result: DesignResult) -> pd.DataFrame:
@@ -1696,6 +1822,7 @@ def pcr_worklist_dataframe(result: DesignResult) -> pd.DataFrame:
     reports the temperatures and the counts and leaves the arithmetic to
     whoever knows what they are running it on.
     """
+    made = made_already(result)
     rows = [
         {
             "anneal_c": whole_ties_down(
@@ -1707,6 +1834,7 @@ def pcr_worklist_dataframe(result: DesignResult) -> pd.DataFrame:
             "amplicon_bp": pcr.amplicon_bp,
         }
         for pcr in result.pcrs
+        if pcr.part_id not in made
     ]
     frame = pd.DataFrame(
         rows,
@@ -1748,8 +1876,11 @@ def pcr_dataframe(result: DesignResult, *, full: bool = False) -> pd.DataFrame:
     many bases the engine was given, and the two differ by the tail.
     """
     by_id = {primer.id: primer for primer in result.primers}
+    made = made_already(result)
     rows = []
     for pcr in result.pcrs:
+        if pcr.part_id in made:
+            continue
         row = pcr.to_dict()
         for key in ("forward_primer_id", "reverse_primer_id"):
             primer = by_id.get(row[key])

@@ -278,3 +278,146 @@ def test_fetch_multiple_promoters(monkeypatch):
     assert records[0].description == (
         'Defined as being 1kb upstream of the TSS and fetched through the Ensembl REST API'
     )
+
+
+# --------------------------------------------------------------------------- #
+# A whole genome from an assembly accession
+#
+# No test here reaches NCBI. Two of them write the zip into the cache directory
+# first, which is the whole point of the cache: the fetch is skipped, so the
+# parsing and the joining are exercised on a genome small enough to read.
+# --------------------------------------------------------------------------- #
+
+import io
+import zipfile
+
+import pytest
+from Bio.SeqFeature import FeatureLocation, SeqFeature
+from Bio.SeqRecord import SeqRecord
+from Bio.Seq import Seq
+
+
+def _contig(name: str, sequence: str, locus_tag: str) -> SeqRecord:
+    """One annotated contig, with a single gene feature on it."""
+    record = SeqRecord(Seq(sequence), id=name, name=name, description=name)
+    record.annotations = {"molecule_type": "DNA"}
+    record.features = [
+        SeqFeature(
+            FeatureLocation(2, len(sequence) - 2),
+            type="gene",
+            qualifiers={"locus_tag": [locus_tag]},
+        )
+    ]
+    return record
+
+
+def _cached_zip(directory, accession: str, records) -> None:
+    """Put a download in the cache, so no fetch is attempted."""
+    directory.mkdir(parents=True, exist_ok=True)
+    text = io.StringIO()
+    SeqIO.write(records, text, "genbank")
+    with zipfile.ZipFile(directory / f"{accession}.zip", "w") as archive:
+        archive.writestr(
+            f"ncbi_dataset/data/{accession}/genomic.gbff", text.getvalue()
+        )
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "nonsense", "GCF_123", "GCF_000011425", "GCX_000011425.1"]
+)
+def test_an_accession_that_is_not_one_is_refused_before_any_request(bad, tmp_path):
+    with pytest.raises(ValueError, match="assembly accession"):
+        fetch_sequences.download_genome(bad, cache_dir=tmp_path)
+
+
+def test_a_cached_download_is_not_fetched_again(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a cached accession was fetched again")
+
+    monkeypatch.setattr(fetch_sequences.r, "get", forbidden)
+    _cached_zip(tmp_path, "GCF_000011425.1", [_contig("c1", "ACGT" * 10, "T_0001")])
+    assert fetch_sequences.download_genome(
+        "GCF_000011425.1", cache_dir=tmp_path
+    ) == tmp_path / "GCF_000011425.1.zip"
+
+
+def test_every_contig_in_the_download_is_read(tmp_path):
+    _cached_zip(
+        tmp_path,
+        "GCA_000011425.1",
+        [_contig("c1", "ACGT" * 10, "T_0001"), _contig("c2", "TTGC" * 5, "T_0002")],
+    )
+    records = fetch_sequences.genome_records("GCA_000011425.1", cache_dir=tmp_path)
+    assert [x.id for x in records] == ["c1", "c2"]
+
+
+def test_the_genome_is_one_record_with_the_features_shifted(tmp_path):
+    """What `SgRNAargs` is given: one record, every contig's features on it at
+    the offset the joining put them, so a locus tag still names its own bases."""
+    first, second = _contig("c1", "ACGT" * 10, "T_0001"), _contig("c2", "TTGC" * 5, "T_0002")
+    _cached_zip(tmp_path, "GCF_000011425.1", [first, second])
+    fetch_sequences.genome_for.cache_clear()
+
+    genome = fetch_sequences.genome_for("GCF_000011425.1", tmp_path)
+
+    assert len(genome.seq) == len(first.seq) + len(second.seq)
+    assert len(genome.features) == 2
+    moved = genome.features[1]
+    assert moved.qualifiers["locus_tag"] == ["T_0002"]
+    assert int(moved.location.start) == len(first.seq) + 2
+    assert str(genome.seq[moved.location.start : moved.location.end]) == str(
+        second.seq[2 : len(second.seq) - 2]
+    )
+
+
+def test_the_genome_is_parsed_once_per_accession(tmp_path):
+    """The cache that matters at runtime: parsing a fungal genome is the slow
+    step, and a design run asks about one organism."""
+    _cached_zip(tmp_path, "GCF_000011425.1", [_contig("c1", "ACGT" * 10, "T_0001")])
+    fetch_sequences.genome_for.cache_clear()
+
+    once = fetch_sequences.genome_for("GCF_000011425.1", tmp_path)
+    again = fetch_sequences.genome_for("GCF_000011425.1", tmp_path)
+    assert once is again
+    assert fetch_sequences.genome_for.cache_info().hits == 1
+
+
+def test_a_download_that_is_not_a_zip_is_refused_and_not_cached(tmp_path, monkeypatch):
+    """An error page saved as a cache entry would be served forever."""
+
+    class NotAZip:
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, size):
+            yield b"<html>no such assembly</html>"
+
+    monkeypatch.setattr(fetch_sequences.r, "get", lambda *a, **k: NotAZip())
+    with pytest.raises(ValueError, match="no zip"):
+        fetch_sequences.download_genome("GCF_999999999.1", cache_dir=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_request_asks_ncbi_for_the_annotated_records(tmp_path, monkeypatch):
+    """GBFF and not FASTA: the guide finder reads locus tags off features, so a
+    download without annotation would parse and then find no genes."""
+    seen = {}
+
+    class Zipped:
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, size):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("ncbi_dataset/data/genomic.gbff", "")
+            yield buffer.getvalue()
+
+    def capture(url, params=None, stream=None, timeout=None):
+        seen.update(url=url, params=params)
+        return Zipped()
+
+    monkeypatch.setattr(fetch_sequences.r, "get", capture)
+    fetch_sequences.download_genome("GCF_000011425.1", cache_dir=tmp_path)
+    assert seen["url"].endswith("/genome/accession/GCF_000011425.1/download")
+    assert seen["params"] == {"include_annotation_type": "GENOME_GBFF"}

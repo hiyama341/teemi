@@ -81,8 +81,8 @@ def test_defaults_are_the_documented_ones():
     c = spec.constraints
     assert (c.hairpin_dg_min, c.homodimer_dg_min, c.heterodimer_dg_min) == (
         -6.0,
-        -6.0,
-        -6.0,
+        -9.0,
+        -9.0,
     )
     assert c.pair_tm_delta_max == 4.0
     assert c.primer_len_max == 60

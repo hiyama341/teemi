@@ -14,7 +14,13 @@
 
 """ This part of the design module is used fetching sequences"""
 
+import functools
+import io
+import os
+import pathlib
+import re
 import time
+import zipfile
 from Bio import SeqIO
 from Bio import Entrez
 import requests as r
@@ -23,6 +29,7 @@ from io import StringIO
 from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
 from Bio.SeqFeature import SeqFeature
+from pydna.dseqrecord import Dseqrecord
 
 
 def concatenate_genbank_records(
@@ -248,3 +255,152 @@ def fetch_multiple_promoters(List_of_promoter_names: list):
         LIST_OF_BIOrecord_objects.append(promoters_seq)
 
     return LIST_OF_BIOrecord_objects
+
+
+# --------------------------------------------------------------------------- #
+# A whole genome, from the accession a FLOW document carries
+#
+# FLOW sends `organism.genome.accession` and never a sequence -- its schema says
+# the block is "A REFERENCE, never the sequence" -- so something has to turn one
+# into the other before a guide can be designed, and that something is here.
+# --------------------------------------------------------------------------- #
+
+#: NCBI's Datasets API. E-utilities cannot be given an assembly accession:
+#: reaching a GCF_ through them is esearch, then elink, then efetch, three round
+#: trips and the contact email NCBI asks of E-utilities callers. Datasets is one
+#: request and asks for neither that nor a key.
+DATASETS_API = "https://api.ncbi.nlm.nih.gov/datasets/v2alpha"
+
+#: Where a downloaded genome is kept: one zip per accession, byte for byte as
+#: NCBI served it, so what is cached is the download and not a re-rendering of
+#: it that a later biopython would read differently.
+GENOME_CACHE = pathlib.Path(
+    os.environ.get(
+        "TEEMI_GENOME_CACHE", pathlib.Path.home() / ".cache" / "teemi" / "genomes"
+    )
+)
+
+#: The same pattern FLOW's schema puts on the field, so a typo is refused here
+#: rather than becoming a 404 from NCBI.
+_ASSEMBLY_ACCESSION = re.compile(r"^GC[AF]_[0-9]{9}\.[0-9]+$")
+
+
+def download_genome(
+    accession: str, cache_dir=None, timeout: int = 300
+) -> pathlib.Path:
+    """Fetch one assembly's annotated records, or return what is already cached.
+
+    Parameters
+    ----------
+    accession : str
+        An assembly accession, as in ``GCF_000011425.1``.
+    cache_dir : path-like, optional
+        Where to keep the zip. Defaults to :data:`GENOME_CACHE`.
+    timeout : int, optional
+        Seconds to wait for NCBI (default 300). A fungal genome is tens of
+        megabytes, so the default is generous rather than polite.
+
+    Returns
+    -------
+    pathlib.Path
+        The zip NCBI served, cached.
+
+    Notes
+    -----
+    The download lands in a ``.part`` file and is moved into place only once it
+    is a readable zip, so an interrupted fetch cannot leave a short file that a
+    later call mistakes for a complete cache entry.
+    """
+    if not _ASSEMBLY_ACCESSION.match(accession):
+        raise ValueError(
+            f"{accession!r} is not an assembly accession; it should look like "
+            "GCF_000011425.1"
+        )
+    directory = pathlib.Path(cache_dir) if cache_dir is not None else GENOME_CACHE
+    zipped = directory / f"{accession}.zip"
+    if zipped.exists():
+        return zipped
+
+    directory.mkdir(parents=True, exist_ok=True)
+    response = r.get(
+        f"{DATASETS_API}/genome/accession/{accession}/download",
+        params={"include_annotation_type": "GENOME_GBFF"},
+        stream=True,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+
+    partial = zipped.with_name(f"{accession}.zip.part")
+    with partial.open("wb") as handle:
+        for chunk in response.iter_content(1 << 20):
+            handle.write(chunk)
+    if not zipfile.is_zipfile(partial):
+        partial.unlink()
+        raise ValueError(
+            f"NCBI returned no zip for {accession}; it may have no annotation"
+        )
+    partial.replace(zipped)
+    return zipped
+
+
+def genome_records(accession: str, cache_dir=None, timeout: int = 300) -> list:
+    """Every annotated record of one assembly, chromosome or contig.
+
+    Returns
+    -------
+    list of Bio.SeqRecord.SeqRecord
+        Sorted by the name of the file they came from, which is the only order
+        the download defines.
+    """
+    zipped = download_genome(accession, cache_dir=cache_dir, timeout=timeout)
+    records: list = []
+    with zipfile.ZipFile(zipped) as archive:
+        members = sorted(n for n in archive.namelist() if n.endswith(".gbff"))
+        if not members:
+            raise ValueError(f"the download for {accession} holds no .gbff")
+        for member in members:
+            with archive.open(member) as handle:
+                records.extend(
+                    SeqIO.parse(io.TextIOWrapper(handle, encoding="utf-8"), "genbank")
+                )
+    if not records:
+        raise ValueError(f"the download for {accession} parsed to no records")
+    return records
+
+
+@functools.lru_cache(maxsize=1)
+def genome_for(accession: str, cache_dir=None) -> Dseqrecord:
+    """One assembly as the single annotated record ``SgRNAargs`` asks for.
+
+    Parameters
+    ----------
+    accession : str
+        An assembly accession, as in ``GCF_000011425.1``.
+    cache_dir : path-like, optional
+        Passed to :func:`download_genome`.
+
+    Returns
+    -------
+    pydna.dseqrecord.Dseqrecord
+        Every chromosome or contig end to end, features shifted to match.
+
+    Notes
+    -----
+    CONCATENATED, WHICH INVENTS JUNCTIONS. ``SgRNAargs`` takes one record and a
+    fungal assembly is tens of them, so they are joined by
+    :func:`concatenate_genbank_records`. Every join is a sequence that exists in
+    no chromosome, so a guide or an off-target seed lying across one is an
+    artefact of the joining. With a 13 nt seed and 82 contigs that is 81 places
+    out of thirty million, which is why this is a note rather than a filter --
+    but a hit reported at a junction is not a hit in the genome.
+
+    Cached for ONE accession, because a parsed fungal genome is hundreds of
+    megabytes of Python objects and a design run asks about one organism. Asking
+    for a second evicts the first, and asking for the first again reparses it
+    from the cached zip rather than refetching.
+    """
+    records = genome_records(accession, cache_dir=cache_dir)
+    combined = concatenate_genbank_records(
+        records, record_id=accession, record_name=accession
+    )
+    return Dseqrecord(combined)

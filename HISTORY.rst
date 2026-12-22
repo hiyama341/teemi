@@ -1,15 +1,279 @@
 History
 -------
 
-Unreleased
-~~~~~~~~~~
+1.4.0 (unreleased)
+~~~~~~~~~~~~~~~~~~
 
+.. warning::
+
+   **Three defaults change results, and nothing raises to say so.** A design
+   planned with 1.3.0 or earlier does not match what this release produces from
+   the same inputs, in three ways, and one of them reaches the oligos you would
+   order. The homodimer and heterodimer ΔG floors moved from -6.0 to -9.0, so a
+   primer flagged for a self-dimer before may come back unflagged: measured on
+   ``tests/files_for_testing/combinatorial_spec_optimized_overhang.json`` the
+   two terminal homodimers are -8.07 and -6.31 kcal/mol, so both were flagged
+   and neither is now, and no primer sequence in that library changed. The GC
+   band widened from 0.25-0.75 to 0.2-0.8, and this one DOES change sequences,
+   because a bound the split sweep evaluates decides which split it accepts:
+   on the same library, four of the sixteen primers come back with different
+   tails. And a part from an inline source is named by the record it was
+   uploaded as rather than by the slot it sits in, so part ids change in the
+   primer and PCR tables of any document that uploads a sequence. A spec that
+   sets either bound explicitly is unaffected by the first two; if you have
+   ordered from a design and plan to order more of it, re-plan and compare
+   before you do.
+
+- Read FLOW's gene deletion document, the second kind it writes. A deletion
+  carries a ``target`` of genes where an expression design carries a
+  ``construct``, and the two share only the header, the organism and the
+  assembly settings, so ``task`` is what tells them apart and both halves are
+  optional with a validator saying which one the task requires. Sixteen
+  documents check the mirror against FLOW's schema, the same sweep the
+  expression document goes through.
+- ``guides_for(document, library=..., genome=None)`` designs what to cut.
+  ``guide_filter`` passes through whole -- its four numbers are four of
+  ``SgRNAargs``' own under the same names -- and ``guide_window`` is honoured as
+  the fractions it is, measured on the protospacer's start along the spliced
+  CDS. A published spacer from ``library_guides`` fills a slot rather than
+  adding one, and carries ``pam``, ``location``, ``strand`` and
+  ``off_target_count`` as ``None``, because a zero would read as "no
+  off-targets" where the truth is "not counted against this genome". Every
+  locus tag goes into one ``SgRNAargs``, so ten genes are one off-target scan
+  rather than ten.
+- Two settings are refused by name through ``UnhonouredSetting`` rather than
+  quietly ignored. ``guide_window.upstream_bp``, because the finder scans
+  inside the CDS and nothing upstream is ever a candidate; and MAD7, because
+  ``cas12a`` scans ``TTTV`` while the library records MAD7's PAM as ``TTTN``
+  from Mortensen, so that route would drop every site whose fourth base is T.
+  Giving teemi a MAD7 of its own changes parameters every caller shares and
+  wants its own source read.
+- ``repairs_for(document, genome=None)`` builds the repair, one per GENE and not
+  per guide: more guides is more chances at the same deletion, so they share
+  the template. Both conventions are the schema's own -- an oligo is
+  ``oligo_length_nt`` split evenly around the join, an arm is ``arm_length_bp``
+  of genome -- and what is removed is the whole CDS, so the arms flank the gene
+  and not the cut. ``none`` comes back said rather than left out, since end
+  joining is a choice and not an omission. A kind with no length is refused; an
+  odd oligo length is rounded down a base and noted.
+- ``deletion_specs`` and ``plan_deletion`` build the cassette, returning MANY
+  where ``from_flow`` returns one: each guide is its own plasmid. The spacer
+  rides in the primer tails as ``in_tail`` and is not a fragment -- planned as a
+  position of its own a 20 bp spacer is a critical ``no_footprint`` on every
+  design, which is pydna being right. The spec is the CASSETTE and is linear,
+  because two of the ESF-CRISPR plasmid's four fragments can only come from
+  pAC1935, which was never deposited. Of the three methods only ``gd-invivo``
+  has a cassette; ``gd-user`` and ``gd-multiplex`` are refused with the fact
+  that is missing, each deletable the day its blocker clears.
+- ``checking_primers_for`` designs the primers that read the edit afterwards,
+  one pair per gene, by streptocad's own convention read from
+  ``streptocad/primers/primer_generation.py`` at ``8d668bc253791e85``: the
+  flanking region is measured from each CDS boundary outwards and the pair is
+  designed against that whole span. Its defaults are kept, 500 bp and 65 C, and
+  the 65 is deliberately not the 60 the assembly settings use. Both product
+  lengths are carried, because the difference between them is the readout.
+- ``genome_for(accession)`` fetches the genome a document names, returning one
+  annotated ``Dseqrecord`` with every chromosome end to end and the features
+  shifted. NCBI's Datasets API rather than E-utilities, which cannot be handed
+  an assembly accession and asks callers for a contact email; GBFF rather than
+  FASTA, because the guide finder reads locus tags off features. Two caches:
+  the zip on disk under ``TEEMI_GENOME_CACHE``, written to a ``.part`` file so
+  an error page cannot become a permanent cache entry, and the parsed record
+  for one accession in the process. On ``GCF_000011425.1``: 6.8 s to fetch,
+  1.7 s to parse, 3.6 s to join 31,879 features into 29,828,291 bp, 609 MB
+  peak. Concatenation invents 7 junctions across those 30 million bases, where
+  a seed lying over one is an artefact rather than a hit.
+- ``plan_deletion``, ``deletion_specs``, ``UnhonouredSetting`` and
+  ``UnplannedTask`` are exported from ``teemi.design.combinatorial``: a backend
+  that catches ``UnknownPart`` by name should be able to catch the others by
+  name too, rather than reaching into the submodule.
+- Two frames for ordering a deletion run. The selected guides get one of their
+  own, since ``plan_deletion`` returns a plan per guide and choosing between
+  spacers is exactly the comparison a per-plan view cannot show; ``n`` numbers
+  the guides WITHIN a gene, because that is what tells the plasmids apart. And
+  ``deletion_primer_dataframe`` prints each oligo once for the whole run with
+  ``plasmids`` and ``used_by``, rather than once per plasmid: on the worked
+  example, 14 distinct oligos against 30 rows, the 8 shared first and the 2 per
+  guide after.
+- The homodimer and heterodimer ΔG floors are IDT's published figure rather
+  than a tighter number with nothing behind it: "the ΔG value be more than -9
+  for self-dimers and hetero-dimers", from the OligoAnalyzer page. This
+  package's own reasoning already said as much, since ``BLOCKING_BOUNDS`` keeps
+  these as flags because a PCR carrying a -7 kcal/mol homodimer frequently
+  works. ``hairpin_dg_min`` stays at -6.0: that page gives hairpins a Tm rule
+  and no ΔG number, which ``structure_tm_margin_c`` is the bound for.
+- The GC band is primer3's own, 0.2 to 0.8, rather than the tighter 0.25 to
+  0.75 it was. ``pr_set_default_global_args`` in ``libprimer3.c`` sets
+  ``min_gc`` 20.0 and ``max_gc`` 80.0, and every structure number in
+  ``Constraints`` is primer3's, so a narrower band flagged primers the engine
+  measuring them calls acceptable. Unlike the ΔG floors this one reaches the
+  oligos, since the split sweep evaluates GC when it decides which split to
+  accept.
+- The order sheet shows ``GC_fraction (0-1)`` beside the length. It is the
+  whole tailed molecule, which is what the band above is read on, and it comes
+  from the same ``gc_fraction`` the check calls, so the column and the flag
+  cannot disagree about one sequence. Three decimals, because a count is not a
+  prediction but a 60-mer's GC still steps by 1/60.
+- The bundle writes the order for 384-well plates too, as
+  ``02_primers/oligo_order_idt_plate384.xlsx`` beside the 96-well workbook: the
+  same oligos in the same order, filled down sixteen rows instead of eight.
+  ``idt.PLATE_384`` is the shape, for ``plate_frames``, ``plate_count`` and
+  ``well_positions``. ``build_summary`` states IDT's floor of 96 oligos for it.
+- An uploaded part is called by the name on its record. ``_sequence`` threw the
+  record id away, so a part uploaded as ``KP2612_004875`` was called
+  ``pos3_part`` in every primer and PCR row. ``_uploaded_id`` vets it, because a
+  part id has to be a ``Slug``, cannot contain ``ID_SEPARATOR`` and has to be
+  unique across the spec; an id failing any of those falls back to the
+  slot-derived name with a note saying which test it failed. Library ids are
+  collected before the walk starts, or an upload named after a library part
+  further along would take the id first.
+- Fixed two defects in ``find_up_dw_repair_templates``, both found while
+  wiring the repair. Its arm length was hardcoded at 1000 while its own
+  comments said 500, so ``arm_length_bp`` had no way in; and its slices were
+  unclamped, so a gene within an arm's length of the start read from a negative
+  index -- the far end of the genome -- and returned somebody else's sequence
+  without failing. Default behaviour is unchanged. A stray ``""`` in its dict
+  literal is gone too: adjacent string literals concatenate, so it was becoming
+  part of the next key.
+- ``UnknownPart`` takes the phrase for what wanted the part rather than a
+  position id. A deletion names parts for a gene and for a platform site, and
+  calling either a position made the message wrong for both.
 - ``calculate_required_thermal_cyclers`` groups on annealing temperatures
   rounded to whole degrees. NEB's Tm API now reports Ta to a tenth of a degree,
   and grouping on that would have put reactions at 59.0 and 59.4 on separate
   machines. ``primer_ta_neb`` and the PCR program still show NEB's own number.
 - Two PCR tests no longer call the live NEB API, whose change in precision
   broke the weekly run.
+- Accept FLOW's multi-copy integration method. ``FlowDocument.method`` takes
+  ``he-roci`` alongside the two it already took, ``ConstructPart.type`` takes
+  ``plasmid_backbone``, and ``TOPOLOGY_BY_METHOD`` pins ``he-roci`` to ``circular``.
+  The accepted input set grows and nothing already accepted changes meaning, so
+  this is a minor release; a document that was valid before is still valid, and
+  one a caller could not send before now designs.
+- The topology entry is not cosmetic and is the reason the other two are not
+  enough on their own. A RoCi document is two positions -- a preformed circle
+  with its reporter cut out, and the gene that goes where the reporter was --
+  and on a linear design the first fragment's forward primer and the last
+  fragment's reverse primer carry no tail, which here leaves the plasmid backbone's
+  outer ends with no homology to anneal to and nothing to close on. Circular
+  tails all four primers and sends the plan through
+  ``Assembly.assemble_circular()``, which with two blocks gives the two
+  overlaps the route needs: the arm into the gene, and the gene back onto the
+  arm. Without the ``TOPOLOGY_BY_METHOD`` entry the two vocabulary changes
+  alone make ``_topology_matches_method`` raise a bare ``KeyError``, which is
+  an unhandled error rather than a refusal.
+- ``tests/files_for_testing/flow_example_roci.json`` is the new document, with
+  the backbone sequence in ``flow_parts_used.json`` copied from FLOW's
+  ``data/external/fungal/plasmid_backbones.csv``. It joins the mirror-against-schema
+  sweep, and ``test_roci_is_two_pcrs_and_a_closed_circle`` designs it: two
+  PCRs, four primers, two junctions and a verified assembly.
+
+1.3.0 (2026-11-27)
+~~~~~~~~~~~~~~~~~~
+
+.. note::
+
+   Written up after the fact, from the three commits the tag contains.
+
+.. warning::
+
+   **Three names changed and one field was withdrawn.** All four fail loudly
+   rather than silently: ``rides_in_tail`` became the three-valued
+   ``SlotMode``, ``Layout.fragments`` became ``Layout.amplified``,
+   ``Junction.budget`` became ``Junction.tail_total``, and ``notes`` on
+   ``ConstructPart`` and ``OligoPart`` is gone -- since ``_Frozen`` is
+   ``extra="forbid"``, a document still carrying one is now a validation error
+   naming the field. Designs change too: a fold the primer budget could not
+   honour used to be demoted to a purchase and now raises, and
+   ``in_tail_max_bp`` has the derived bound applied on top of it.
+
+- A third way for a part to reach the product: ``ordered``, bought as a
+  synthetic double-stranded fragment and assembled as it arrives, with no PCR
+  and no primers of its own. The demotion it replaces could not work, because a
+  part short enough to be asked into the tails is usually too short to design a
+  primer pair onto -- a 54 bp signal peptide at 30 bp homology came back from
+  ``pcr`` as ``No PCR product!`` and took the whole library infeasible with it.
+  Each neighbour carries a full ``homology_length`` tail taken from the
+  fragment, which is pydna's own geometry for an ``Amplicon`` beside a
+  ``Dseqrecord`` it is told not to absorb, and the tails are asserted base for
+  base against ``assembly_fragments`` rather than imitated. 54, 93 and 276 bp
+  all design, verify and assemble at the same longest oligo.
+- The mode is three-valued, ``amplified`` / ``in_tail`` / ``ordered``, because
+  the old boolean's false branch meant "amplified" and that is the one answer
+  these parts cannot be given. A run of non-amplified slots is made
+  homogeneous: any run holding an ordered slot is bought as ONE fragment, since
+  two synthetic pieces side by side share no sequence and cannot be joined, and
+  the report says so. An ordered fragment appears in ``DesignResult.ordered``,
+  ``VariantPlan.ordered_ids``, ``04_parts/synthetic_fragments.{csv,fasta}`` and
+  its own category under ``01_SUMMARY.txt``, and deliberately in none of the
+  primer or PCR tables and at no price: an oligo price per base is not a
+  fragment quote. ``parts.csv`` gains ``obtained_by``, since zero reactions is
+  also what a part that failed to design looks like.
+- The homology is no longer read as a budget, which is what refused to fold a
+  signal peptide into the tails at all. ``Junction.budget`` was
+  ``homology_length - interposed`` and a fold driving it negative was refused;
+  the negative number was the tell, because once the part is longer than the
+  homology the homology sits inside THE PART -- both amplicons carry the part in
+  full and share ``homology_length`` bases of it, and neither neighbour
+  contributes a base of the overlap. ``tail_total`` is
+  ``homology_length + interposed`` and is never negative, so a 54 bp peptide at
+  30 bp of homology folds into a 60 nt longest oligo. Measured over 108
+  combinations of part, homology and footprints: no split's longest oligo beat
+  ``ceil((P + L + f_fwd + f_rev) / 2)``.
+- Nothing is bought on the caller's behalf. A fold past what the oligos can
+  carry is an error naming the three remedies -- a larger ``primer_len_max``
+  with the number that works, a shorter ``homology_length``, or ``ordered`` on
+  the slot -- and the slot stays folded so the over-length primer is reported
+  too. ``in_tail_over_homology`` is gone with the demotion.
+- ``DesignSpec.in_tail_limit()`` derives the fold bound rather than taking a
+  constant:
+  ``part <= 2 * primer_len_max - homology_length - f_fwd - f_rev``,
+  from the fact that the two tailed primers span the part once and the homology
+  once whatever the split, so the longer cannot come in under half the total.
+  The old default of 40 was wrong in both directions: at ``homology_length`` 50
+  with ``primer_len_max`` 60 the real bound is 34, so 40 let a 38 bp part fold
+  into a primer that then breached ``primer_len_max``; at 45 and 100 the bound
+  is 45, so 40 refused a 42 bp part that fits in 64 nt. ``in_tail_max_bp`` keeps
+  that default so an existing spec plans the same way, but it is now an EXTRA
+  cap with the derived bound on top, and ``null`` asks for the derived bound
+  alone. The bound is necessary and not sufficient, and says so: the layout is
+  decided before the footprints are designed, so it substitutes
+  ``footprint_len_min`` for both.
+- Fixed two defects found while deriving it, each with a test that fails
+  without the fix. ``maxlink`` was read off the spec's fold limit and
+  ``assembly_fragments`` absorbs every fragment with ``len(f) <= maxlink``
+  whatever its type, so at a 40 bp homology and ``primer_len_max`` 90 the
+  derived limit of 104 swallowed a real 60 bp linker part in FLOW's integration
+  document and lost the construct; it is now read off the middle fragment
+  alone. And when no split was feasible the least-violating candidate was
+  ranked by a ``total_overshoot`` in mixed units, so a 2 nt breach of
+  ``primer_len_max`` looked smaller than a 12 kcal/mol dimer and the sweep
+  preferred a 102 nt oligo no vendor will make to a 60 nt one that merely
+  dimerises. Orderability is read first.
+- ``in_tail_too_long`` names which ceiling it hit, since an explicit cap and the
+  derived bound have different remedies in the spec. The layout also checks the
+  homology before the tail budget, so a part past the whole homology is no
+  longer reported against a budget it was never going to reach.
+- Withdrew ``notes`` from ``ConstructPart`` and ``OligoPart``. Nothing
+  downstream ever read either one: it reached ``FlowDocument``, passed
+  validation and went no further, not into the spec, not into a part's row in
+  the bundle, not into a diagnostic. A field a model accepts is a promise that
+  something will happen to it, and a note that is stored and ignored is worse
+  than one refused, because the caller has no way to find out. The schema moved
+  first and the mirror followed; the three flow fixtures dropped the notes they
+  carried.
+- ``colab_notebooks/combinatorial_quickstart.ipynb`` is the module's first
+  openable example: a 2x2x2 library from a JSON spec to the oligos you would
+  order, with the junction splits searched, the assembly simulated and
+  annotated GenBank written, and then a 24 bp spacer folded into the tails. The
+  point it makes is not that the fold is free but that a constant part between
+  two variable ones makes the upstream tail stop caring what follows it, so
+  twelve PCRs cover four positions where fourteen covered three; the cost is in
+  the same cell, as longer tails and six warnings against the base case's two.
+  Its spec is derived from ``combinatorial_spec_optimized_overhang.json`` rather
+  than copied, since 30 bases of homology and a 58 C target are what leave the
+  fold any room, and both numbers are asserted because nothing re-runs a
+  notebook that ships with its outputs stored.
 
 1.2.0 (2026-11-19)
 ~~~~~~~~~~~~~~~~~~

@@ -6,6 +6,7 @@
 
 import json
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +16,7 @@ from Bio import SeqIO
 from teemi.design.combinatorial.export import (
     ALL_CONSTRUCTS,
     BUNDLE_PATHS,
+    build_summary,
     bundle_layout,
     construct_maps,
     constructs_genbank,
@@ -239,7 +241,7 @@ def test_a_primer_label_survives_the_genbank_line_wrap(tmp_path):
             if feature.type != "primer_bind":
                 continue
             label = feature.qualifiers["label"][0]
-            assert " " not in label and label.isdigit(), label
+            assert " " not in label and label[1:].isdigit(), label
             assert label in by_label, (label, path.name)
             found.add(label)
     # And a name too long for a label is on a map, found by its number.
@@ -343,6 +345,7 @@ PROMISED = (
     f"{BUNDLE_PATHS['primers']}/uses.csv",
     f"{BUNDLE_PATHS['primers']}/oligo_order_idt.csv",
     f"{BUNDLE_PATHS['primers']}/oligo_order_idt_plate.xlsx",
+    f"{BUNDLE_PATHS['primers']}/oligo_order_idt_plate384.xlsx",
     f"{BUNDLE_PATHS['primers']}/primers.fasta",
     f"{BUNDLE_PATHS['pcrs']}/pcrs.csv",
     f"{BUNDLE_PATHS['pcrs']}/worklist_by_ta.csv",
@@ -399,7 +402,7 @@ def test_the_bundle_writes_everything_its_own_layout_promises(
 
 def test_every_map_is_named_by_its_construct_number(linear, tmp_path):
     """A variant id names every part it is made of, which is precise and
-    unquotable.  "Construct 014" is what goes on a tube, so the number leads
+    unquotable.  "Construct c014" is what goes on a tube, so the number leads
     the filename and the files sort into library order.
 
     The number has to be the same one the tables carry, or the map cannot be
@@ -409,7 +412,7 @@ def test_every_map_is_named_by_its_construct_number(linear, tmp_path):
     designs = list(linear.designs)
 
     labels = [design.label for design in designs]
-    assert labels == [f"{n:03d}" for n in range(1, len(designs) + 1)]
+    assert labels == [f"c{n:03d}" for n in range(1, len(designs) + 1)]
     assert len(set(labels)) == len(labels)
 
     maps = list(construct_maps(folder))
@@ -586,6 +589,7 @@ _VENDOR_HEADERS = frozenset(
         # it is named here: the layout line is the only thing saying which end
         # of those oligos is which, and nothing else would notice it going.
         "oligo_order_idt_plate.xlsx",
+        "oligo_order_idt_plate384.xlsx",
     }
 )
 
@@ -843,6 +847,21 @@ def test_the_plate_is_one_worksheet_per_plate_with_idts_headers(linear, tmp_path
     assert wells[8] == "A2"
 
 
+def test_the_384_well_workbook_is_the_same_order_in_other_wells(linear, tmp_path):
+    from openpyxl import load_workbook
+
+    folder = write_bundle(linear, tmp_path / "build")
+    read = {}
+    for name in ("oligo_order_idt_plate.xlsx", "oligo_order_idt_plate384.xlsx"):
+        sheet = load_workbook(folder / BUNDLE_PATHS["primers"] / name)["Plate1"]
+        read[name] = list(sheet.iter_rows(values_only=True))
+    small, large = read.values()
+    assert large[0] == ("Well Position", "Name", "Sequence")
+    assert [row[1:] for row in large] == [row[1:] for row in small]
+    # Sixteen rows deep: the ninth oligo is still in column 1.
+    assert large[9][0] == "I1"
+
+
 def test_the_summary_says_when_an_order_is_under_idts_plate_minimum(linear, tmp_path):
     """Sixteen oligos cannot be ordered as a 96-well plate at all.
 
@@ -858,6 +877,25 @@ def test_the_summary_says_when_an_order_is_under_idts_plate_minimum(linear, tmp_
     assert (
         folder / BUNDLE_PATHS["primers"] / "oligo_order_idt_plate.xlsx"
     ).is_file()
+
+
+@pytest.mark.parametrize(
+    "count, held, said",
+    [
+        (95, 0, "as a 384-well plate: 95 oligos is under IDT's 96"),
+        (96, 0, "as a 384-well plate: 1 plate, filled the same way"),
+        (385, 0, "as a 384-well plate: 2 plates, filled the same way"),
+        # Held oligos are not in the order, so they cannot reach the floor.
+        (97, 2, "as a 384-well plate: 95 oligos is under IDT's 96"),
+    ],
+)
+def test_the_summary_says_whether_an_order_fills_a_384_well_plate(
+    count, held, said, linear
+):
+    primers = tuple(
+        replace(linear.primers[0], on_hand=index < held) for index in range(count)
+    )
+    assert said in build_summary(replace(linear, primers=primers))
 
 
 # -- the reactions, grouped the way they are run ----------------------------
@@ -903,6 +941,9 @@ def test_the_worklist_header_does_not_depend_on_having_any_pcrs():
 
     class _NoPcrs:
         pcrs = ()
+        # A result carries its spec, and the worklist reads it to leave out
+        # the reactions whose fragment is already made.
+        spec = None
 
     expected = [COLUMN_LABELS.get(c, c) for c in PCR_WORKLIST_COLUMNS]
     assert list(pcr_worklist_dataframe(_NoPcrs()).columns) == expected
@@ -916,6 +957,9 @@ def test_an_empty_worklist_and_a_full_one_carry_the_same_columns(linear):
 
     class _NoPcrs:
         pcrs = ()
+        # A result carries its spec, and the worklist reads it to leave out
+        # the reactions whose fragment is already made.
+        spec = None
 
     assert list(pcr_worklist_dataframe(_NoPcrs()).columns) == list(
         pcr_worklist_dataframe(linear).columns
@@ -932,12 +976,15 @@ def test_the_constructs_table_is_the_index_to_the_maps(linear, tmp_path):
     table = pd.read_csv(folder / BUNDLE_PATHS["constructs"] / "constructs.csv")
 
     assert len(table) == len(linear.variants)
-    labels = [f"{n:03d}" for n in range(1, len(linear.variants) + 1)]
-    assert [f"{c:03d}" for c in table["construct"]] == labels
+    labels = [f"c{n:03d}" for n in range(1, len(linear.variants) + 1)]
+    # Read back as written, no reformatting: the `c` is what keeps the column
+    # text, where a bare `001` came back from the CSV as the number 1 and this
+    # assertion had to pad it again.
+    assert list(table["construct"]) == labels
     # Every row names a map that is in the folder.
     names = [path.name for path in construct_maps(folder)]
     for label, variant_id in zip(table["construct"], table["variant_id"]):
-        assert any(name.startswith(f"{label:03d}_") for name in names), variant_id
+        assert any(name.startswith(f"{label}_") for name in names), variant_id
 
 
 def test_every_record_in_the_combined_genbank_is_a_record_and_is_distinct(

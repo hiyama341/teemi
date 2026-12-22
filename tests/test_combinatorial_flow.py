@@ -20,26 +20,42 @@ import copy
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
 import teemi.design.combinatorial as cb
 from teemi.design.combinatorial.flow import (
+    GUIDE_SLOT,
+    CASSETTE_BY_METHOD,
     TOPOLOGY_BY_METHOD,
+    VECTOR_BY_METHOD,
     TRANSLATED_TYPES,
     FlowDocument,
     UndecidedPosition,
+    UnhonouredSetting,
     UnknownPart,
+    UnplannedTask,
+    checking_primers_for,
+    deletion_primer_dataframe,
+    deletion_specs,
     from_flow,
+    guide_dataframe,
+    guides_for,
+    plan_deletion,
     plan_flow,
+    repairs_for,
 )
 
 from tests.combinatorial_netguard import no_network  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "files_for_testing"
 SCHEMA = FIXTURES / "flow_heterologous_expression.schema.json"
+DELETION_SCHEMA = FIXTURES / "flow_gene_deletion.schema.json"
+DELETION = FIXTURES / "flow_example_gene_deletion.json"
 PLASMID = FIXTURES / "flow_example_invivo_plasmid.json"
 INTEGRATION = FIXTURES / "flow_example_genomic_integration.json"
+ROCI = FIXTURES / "flow_example_roci.json"
 PARTS = FIXTURES / "flow_parts_used.json"
 
 
@@ -61,9 +77,9 @@ def library() -> dict:
 def _first_library_source(raw: dict) -> dict:
     """The first ``library`` source in the document, wherever it sits.
 
-    The two documents differ in shape -- the plasmid's first position carries
-    ``variants`` and the integration's carries ``source`` -- so a mutation that
-    wants a library source has to go looking for one.
+    The documents differ in shape -- the plasmid's first position carries
+    ``variants`` while the integration's and RoCi's carry ``source`` -- so a
+    mutation that wants a library source has to go looking for one.
     """
     for slot in raw["construct"]:
         if isinstance(slot.get("source"), dict):
@@ -145,7 +161,113 @@ def accepted_by_schema(raw: dict) -> bool:
     return not list(validator.iter_errors(raw))
 
 
-@pytest.mark.parametrize("path", [PLASMID, INTEGRATION], ids=["plasmid", "integration"])
+def accepted_by_deletion_schema(raw: dict) -> bool:
+    """The deletion schema, with the expression schema it refers to registered.
+
+    FLOW's deletion schema takes ``organism`` and ``assembly_settings`` from the
+    expression one by ``$ref`` to its ``$id``, which is how the two stay one
+    definition rather than two that drift.  So validating it needs both files,
+    and the registry is where the second one is handed over.  Copying the
+    referenced blocks into this fixture instead would make it a thing somebody
+    has to maintain, which is the drift it exists to catch.
+    """
+    jsonschema = pytest.importorskip("jsonschema")
+    referencing = pytest.importorskip("referencing")
+    from referencing.jsonschema import DRAFT202012
+
+    expression = json.loads(SCHEMA.read_text())
+    registry = referencing.Registry().with_resource(
+        expression["$id"], DRAFT202012.create_resource(expression)
+    )
+    validator = jsonschema.Draft202012Validator(
+        json.loads(DELETION_SCHEMA.read_text()), registry=registry
+    )
+    return not list(validator.iter_errors(raw))
+
+
+#: The deletion document's own mutations.  Separate from ``CASES`` because
+#: almost none of them has a counterpart: a deletion has no construct, no
+#: positions, no oligos and no topology, so the rules worth bending are the ones
+#: around the target.
+DELETION_CASES = [
+    ("unchanged", None),
+    ("the other task's method", lambda d: d.update({"method": "he-roci"})),
+    ("a construct as well", lambda d: d.update({"construct": []})),
+    ("no target", lambda d: d.pop("target")),
+    ("no route", lambda d: d["target"].pop("route")),
+    ("a nuclease nobody has", lambda d: d["target"].update({"nuclease": "Cas3"})),
+    ("no repair", lambda d: d["target"].pop("repair")),
+    (
+        "a repair kind that is not one",
+        lambda d: d["target"]["repair"].update({"kind": "hope"}),
+    ),
+    ("no guide filter", lambda d: d["target"].pop("guide_filter")),
+    (
+        "a GC bound above one",
+        lambda d: d["target"]["guide_filter"].update({"gc_upper": 1.5}),
+    ),
+    (
+        "a window fraction above one",
+        lambda d: d["target"]["guide_window"].update({"to": 2}),
+    ),
+    (
+        "upstream_bp below zero",
+        lambda d: d["target"]["guide_window"].update({"upstream_bp": -1}),
+    ),
+    ("sgrna_count of zero", lambda d: d["target"]["genes"][0].update({"sgrna_count": 0})),
+    ("an empty locus tag", lambda d: d["target"]["genes"][0].update({"locus_tag": ""})),
+    (
+        "checking primers with no on",
+        lambda d: d["target"]["checking_primers"].pop("on"),
+    ),
+    ("a key the target does not define", lambda d: d["target"].update({"extra": 1})),
+]
+
+
+@pytest.mark.parametrize("label,mutate", DELETION_CASES, ids=[c[0] for c in DELETION_CASES])
+def test_the_deletion_mirror_and_its_schema_agree(label, mutate):
+    """Neither may accept what the other rejects, the deletion half."""
+    raw = mutated(DELETION, mutate)
+    by_schema = accepted_by_deletion_schema(raw)
+    by_mirror = accepted_by_mirror(raw)
+    assert by_mirror == by_schema, (
+        f"{label}: schema {'accepts' if by_schema else 'rejects'} but the "
+        f"mirror {'accepts' if by_mirror else 'rejects'}"
+    )
+
+
+def test_a_deletion_document_parses_whole():
+    """FLOW's own worked example, unmodified."""
+    doc = FlowDocument.model_validate(document(DELETION))
+    assert doc.task == "gene-deletion"
+    assert doc.positions is None
+    assert [gene.locus_tag for gene in doc.target.genes] == ["ANIA_06635", "ANIA_08209"]
+    assert doc.target.genes[1].library_guides == ("PS_ROCI_wA_2gRNA",)
+    # ``from`` is a keyword, so the attribute is ``start`` and the wire name is
+    # what the document actually carries.
+    assert (doc.target.guide_window.start, doc.target.guide_window.to) == (0.0, 1.0)
+
+
+def test_a_deletion_has_no_topology_to_resolve():
+    """``resolved_topology`` answers for a molecule, and a deletion assembles
+    no single one, so it raises rather than inventing ``circular``."""
+    doc = FlowDocument.model_validate(document(DELETION))
+    with pytest.raises(ValueError, match="no topology"):
+        doc.resolved_topology
+
+
+def test_a_deletion_validates_and_then_refuses_to_be_designed(library):
+    """The two halves of the contract moved apart on purpose: this version can
+    read a deletion and has no planner for one, and says which by name."""
+    with pytest.raises(UnplannedTask) as refused:
+        from_flow(document(DELETION), library=library)
+    assert refused.value.task == "gene-deletion"
+    assert refused.value.method == "gd-user"
+
+
+@pytest.mark.parametrize(
+    "path", [PLASMID, INTEGRATION, ROCI], ids=["plasmid", "integration", "roci"]
+)
 @pytest.mark.parametrize("label,mutate", CASES, ids=[c[0] for c in CASES])
 def test_the_mirror_and_the_schema_agree(path, label, mutate):
     """Neither may accept what the other rejects."""
@@ -158,9 +280,13 @@ def test_the_mirror_and_the_schema_agree(path, label, mutate):
     )
 
 
-def test_both_real_documents_parse():
+def test_every_real_document_parses():
     """The point of the whole exercise: FLOW's own files, unmodified."""
-    for path, positions, oligos in ((PLASMID, 6, 1), (INTEGRATION, 8, 0)):
+    for path, positions, oligos in (
+        (PLASMID, 6, 1),
+        (INTEGRATION, 8, 0),
+        (ROCI, 2, 0),
+    ):
         doc = FlowDocument.model_validate(document(path))
         assert len(doc.positions) == positions
         assert len(doc.oligos) == oligos
@@ -218,7 +344,7 @@ def test_the_document_supplies_the_design_and_policy_the_bounds(library):
     assert [p.id for p in spec.positions][:2] == ["pos1", "pos2"]
 
     # Defaulted by the backend, because FLOW never sends them.
-    assert spec.constraints.homodimer_dg_min == -6.0
+    assert spec.constraints.homodimer_dg_min == -9.0
     assert spec.constraints.primer_len_max == 60
     assert spec.objective.price_per_base > 0
 
@@ -301,6 +427,43 @@ def test_an_inline_source_is_parsed_from_the_file_text(library):
     assert sequence == "ATGAGCAAAGGTGAAGAATTG"
 
 
+def test_an_uploaded_part_keeps_its_own_id(library):
+    """The record's id is what the user knows the part by, and it is what
+    the primer and PCR tables should print, not the browser's position id."""
+    raw = document(PLASMID)
+    raw["construct"][2]["source"] = {
+        "type": "inline",
+        "sequence": ">KP2612_004875 hypothetical protein\nATGAGCAAAGGTGAAGAATTG\n",
+        "format": "fasta",
+    }
+    spec, notes = from_flow(raw, library=library)
+    assert spec.positions[2].parts[0].id == "KP2612_004875"
+    assert not any("KP2612_004875" in n for n in notes), notes
+
+
+@pytest.mark.parametrize(
+    "header, why",
+    [
+        ("sp|P12345|GENE", "cannot be a part id"),
+        ("my__gene", "cannot be a part id"),
+        ("TER_ANID_TEF1", "already names another part"),
+    ],
+)
+def test_an_uploaded_id_a_part_cannot_carry_falls_back_and_says_so(
+    library, header, why
+):
+    raw = document(PLASMID)
+    raw["construct"][2]["source"] = {
+        "type": "inline",
+        "sequence": f">{header}\nATGAGCAAAGGTGAAGAATTG\n",
+        "format": "fasta",
+    }
+    spec, notes = from_flow(raw, library=library)
+    slot = raw["construct"][2]["id"]
+    assert spec.positions[2].parts[0].id == f"{slot}_part"
+    assert any(header in n and why in n for n in notes), notes
+
+
 # --------------------------------------------------------------------------- #
 # End to end
 # --------------------------------------------------------------------------- #
@@ -331,6 +494,45 @@ def test_plan_flow_designs_a_real_document(library):
 
     json.dumps(result.to_dict())
     assert result.designs and len(result.designs[0].construct) == variant.length_bp
+
+
+# --------------------------------------------------------------------------- #
+# Multi-copy integration: a whole backbone and a gene, closing on itself
+# --------------------------------------------------------------------------- #
+
+
+def test_roci_is_two_pcrs_and_a_closed_circle(library):
+    """The route the method exists for, end to end.
+
+    A RoCi document is two positions -- a preformed circle with its reporter
+    cut out, and the gene that goes where the reporter was -- so it is the
+    smallest design that has to close on itself.  The topology is what makes it
+    work: on a linear design the first fragment's forward primer and the last
+    one's reverse primer carry no tail, which here would leave the arm's outer
+    ends with no homology to anneal to.  Circular tails all four, and the
+    second junction runs the gene back onto the arm.
+    """
+    result, _ = plan_flow(
+        document(ROCI),
+        library=library,
+        fill={"pos2": library["FP_MRFP1"]},
+        offline=True,
+    )
+    assert result.spec.design.topology == "circular"
+    assert len(result.pcrs) == 2
+    assert len(result.primers) == 4
+    assert len(result.junctions) == 2
+
+    arm, gene = "BB_ROCI_PDIV089", "pos2.filled"
+    ends = {(j.upstream_id, j.downstream_id) for j in result.junctions}
+    assert ends == {(arm, gene), (gene, arm)}, (
+        "one junction runs the arm into the gene and the other runs the gene "
+        "back onto the arm, which is the overlap that closes the circle"
+    )
+
+    variant = result.variants[0]
+    assert variant.verification.verdict == "verified"
+    assert variant.length_bp > 7000
 
 
 # --------------------------------------------------------------------------- #
@@ -725,3 +927,973 @@ def test_the_structure_tm_bound_never_crosses_two_engines(library):
     assert (
         max(abs(g) for g in gaps) > 0.5
     ), "if the two engines agreed, keeping them apart would not matter"
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> the guides it asks for
+#
+# On a 300 bp CDS written down here rather than the real assembly: these check
+# what the document means, and the genome is injected so no test fetches one.
+# `tests/test_fetch_sequences.py` covers the fetching.
+# --------------------------------------------------------------------------- #
+
+CDS = (
+    "GCTAAAGACAATTACATAACATACACGTCAGCACGAAACTTGTTGGCCCAGTGTGAATCGCTTAAGGGT"
+    "TAAGTAAGTGTGATGCATACGCCTTTACTTGCTGTGTCCACCCCATCGGACTGGCATTTTTATTACACT"
+    "CAGAAACAGAACTCGGGTAATTTTGACAGGTCACGCAGAGGCGCGCCCTCCTGAAGTGCGTGGACACTC"
+    "GCTATGAATCTCTGATTTACCCACTCTGCCAAACTCCAGCGCGGTCAGTTCCATCACCCTAAGTAACCG"
+    "AATAATGCGTTCGCTCTATTGACT"
+)
+FLANK = "A" * 50
+
+
+def _genome(*cds_by_tag) -> "Dseqrecord":
+    """A genome of one contig, with a CDS per locus tag asked for."""
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from pydna.dseqrecord import Dseqrecord
+
+    sequence, features = FLANK, []
+    for tag, cds in cds_by_tag:
+        features.append(
+            SeqFeature(
+                FeatureLocation(len(sequence), len(sequence) + len(cds), strand=1),
+                type="CDS",
+                qualifiers={"locus_tag": [tag]},
+            )
+        )
+        sequence += cds + FLANK
+    genome = Dseqrecord(sequence)
+    genome.features = features
+    return genome
+
+
+def _deletion(**target) -> dict:
+    """A gene deletion document with one gene, overridable per test."""
+    filters = {
+        "off_target_upper": 10,
+        "off_target_seed": 13,
+        "gc_lower": 0,
+        "gc_upper": 1,
+        "pick": "fewest-off-targets",
+    }
+    filters.update(target.pop("guide_filter", {}))
+    body = {
+        "route": "gene",
+        "nuclease": "Cas9",
+        "genes": [{"locus_tag": "T_0001", "sgrna_count": 2}],
+        "repair": {"kind": "none"},
+        "guide_filter": filters,
+    }
+    body.update(target)
+    return {
+        "flow_schema_version": "1.0",
+        "task": "gene-deletion",
+        "method": "gd-user",
+        "organism": {"key": "a-nidulans"},
+        "target": body,
+    }
+
+
+def test_an_expression_document_has_no_guides_to_find():
+    with pytest.raises(UnplannedTask):
+        guides_for(document(PLASMID), library={})
+
+
+def test_mad7_is_refused_rather_than_sent_down_the_cas12a_route():
+    """TTTV is not TTTN. Scanning a TTTV pattern for a TTTN enzyme drops every
+    site whose fourth base is T, and says nothing about having done so."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        guides_for(_deletion(nuclease="MAD7"), library={}, genome=_genome(("T_0001", CDS)))
+    assert refused.value.setting == "nuclease"
+    assert "MAD7" in str(refused.value)
+
+
+def test_an_upstream_window_is_refused_because_nothing_is_scanned_there():
+    with pytest.raises(UnhonouredSetting) as refused:
+        guides_for(
+            _deletion(guide_window={"from": 0, "to": 1, "upstream_bp": 100}),
+            library={},
+            genome=_genome(("T_0001", CDS)),
+        )
+    assert refused.value.setting == "guide_window.upstream_bp"
+
+
+def test_the_diversify_route_needs_no_genome_at_all():
+    """A platform site is a curated protospacer, so its id is the answer."""
+    guides, notes = guides_for(
+        _deletion(route="diversify", site_ids=["PS_SITE_1"], genes=[]),
+        library={"PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    assert [(g.spacer, g.source) for g in guides] == [
+        ("ACGTACGTACGTACGTACGT", "PS_SITE_1")
+    ]
+    assert notes == ()
+
+
+def test_a_published_guide_fills_a_slot_rather_than_adding_one():
+    """FLOW's schema says the count is the total: a gene wanting two guides
+    where one is published wants one designed."""
+    guides, notes = guides_for(
+        _deletion(
+            genes=[
+                {
+                    "locus_tag": "T_0001",
+                    "sgrna_count": 2,
+                    "library_guides": ["PS_PUBLISHED"],
+                }
+            ]
+        ),
+        library={"PS_PUBLISHED": "GGGGCCCCGGGGCCCCGGGG"},
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert len(guides) == 2
+    assert guides[0].source == "PS_PUBLISHED"
+    assert guides[1].source == "designed"
+    assert any("came from the library" in note for note in notes)
+
+
+def test_a_library_guide_carries_only_what_the_library_knows():
+    """Not a zero off-target count, which would read as 'none' where the truth
+    is 'not counted against this genome'."""
+    guides, _ = guides_for(
+        _deletion(route="diversify", site_ids=["PS_SITE_1"], genes=[]),
+        library={"PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    only = guides[0]
+    assert (only.pam, only.location, only.strand, only.off_target_count) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert only.gc == 0.5
+
+
+def test_a_library_guide_that_is_not_in_the_library_fails_loudly():
+    with pytest.raises(UnknownPart):
+        guides_for(
+            _deletion(route="diversify", site_ids=["PS_NOT_THERE"], genes=[]),
+            library={},
+        )
+
+
+def test_every_guide_returned_lies_inside_the_window_that_was_asked_for():
+    genome = _genome(("T_0001", CDS))
+    wide, _ = guides_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 40}],
+            guide_window={"from": 0, "to": 1, "upstream_bp": 0},
+        ),
+        library={},
+        genome=genome,
+    )
+    narrow, _ = guides_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 40}],
+            guide_window={"from": 0, "to": 0.25, "upstream_bp": 0},
+        ),
+        library={},
+        genome=genome,
+    )
+    assert wide, "the fixture found no guides, so this checks nothing"
+    assert 0 < len(narrow) < len(wide)
+    # The protospacer's START is what the fraction is measured on, and 20 is
+    # Cas9's spacer length, so ``location`` one past its end puts the start at
+    # ``location - 20``.
+    assert max(g.location - 20 for g in narrow) <= 0.25 * len(CDS)
+
+
+def test_pick_chooses_between_the_guides_that_survived():
+    genome = _genome(("T_0001", CDS))
+    nearest, _ = guides_for(
+        _deletion(guide_filter={"pick": "start-of-gene"}),
+        library={},
+        genome=genome,
+    )
+    fewest, _ = guides_for(
+        _deletion(guide_filter={"pick": "fewest-off-targets"}),
+        library={},
+        genome=genome,
+    )
+    assert [g.location for g in nearest] == sorted(g.location for g in nearest)
+    assert nearest[0].location == min(
+        g.location
+        for g in guides_for(
+            _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 40}]),
+            library={},
+            genome=genome,
+        )[0]
+    )
+    assert [g.off_target_count for g in fewest] == sorted(
+        g.off_target_count for g in fewest
+    )
+
+
+def test_the_genes_come_back_in_the_order_the_document_lists_them():
+    guides, _ = guides_for(
+        _deletion(
+            genes=[
+                {"locus_tag": "T_0002", "sgrna_count": 1},
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+            ]
+        ),
+        library={},
+        genome=_genome(("T_0001", CDS), ("T_0002", CDS)),
+    )
+    assert [g.locus_tag for g in guides] == ["T_0002", "T_0001"]
+
+
+def test_a_gene_that_cannot_fill_its_count_says_so():
+    guides, notes = guides_for(
+        _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 500}]),
+        library={},
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert 0 < len(guides) < 500
+    assert any("survived the filters" in note for note in notes)
+
+
+def test_the_filter_numbers_are_the_documents_own():
+    """`guide_filter` is four of SgRNAargs' parameters under the same names, so
+    a tightened bound has to show up as fewer guides and nothing else."""
+    genome = _genome(("T_0001", CDS))
+    everything = _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 40}])
+    loose, _ = guides_for(everything, library={}, genome=genome)
+
+    tight = _deletion(
+        genes=[{"locus_tag": "T_0001", "sgrna_count": 40}],
+        guide_filter={"gc_lower": 0.55, "gc_upper": 0.8},
+    )
+    strict, _ = guides_for(tight, library={}, genome=genome)
+
+    assert strict, "no guide passed the tighter bound, so this checks nothing"
+    assert len(strict) < len(loose)
+    assert all(0.55 <= g.gc <= 0.8 for g in strict)
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> what is put back after the cut
+#
+# ``no_network`` is autouse for this whole module, so every arms test below is
+# also the proof that ``offline=True`` asks NEB nothing: a request would fail the
+# test rather than slow it down.
+# --------------------------------------------------------------------------- #
+
+#: Flanks with sequence in them rather than a run of one base, because an arm
+#: and an oligo are both read out of the flanks and a poly-A primer designs to
+#: no sensible Tm.
+UPSTREAM = (
+    "TTGCAGAATCCGAATGCCTAGGTCTAAACGTTGATCCAGTTCGAATCGGACTTAGCCATTGACGTAAC"
+    "GGATCTTACCGAGTGCATTGCAAGTCCTAGATCGGATTACCGTAAGCTTGCAAGTCCGATTACGGTAA"
+    "CGTTAGCCATGCAATCGGATCTTACCGAGTGCATTGCAAGTCCTAGATCGGCATTACCGTAAGCTTGC"
+)
+DOWNSTREAM = (
+    "ACCGTTAGCATCGGAATCCTAGCAAGTTGCCATTACGGATCCGAATGCATTGCAAGTCCTAGCATCGG"
+    "ATTACCGTAAGCTTGCAAGTCCGATTACGGTAACGTTAGCCATGCAATCGGATCTTACCGAGTGCATT"
+    "GCAAGTCCTAGATCGGCATTACCGTAAGCTTGCTAGCAATCCGAATGCCTAGGTCTAAACGTTGATCC"
+)
+
+
+def _repair_genome(*tags):
+    """A genome with real flanks either side of each CDS."""
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from pydna.dseqrecord import Dseqrecord
+
+    sequence, features = "", []
+    for tag in tags:
+        sequence += UPSTREAM
+        features.append(
+            SeqFeature(
+                FeatureLocation(len(sequence), len(sequence) + len(CDS), strand=1),
+                type="CDS",
+                qualifiers={"locus_tag": [tag]},
+            )
+        )
+        sequence += CDS + DOWNSTREAM
+    genome = Dseqrecord(sequence)
+    genome.features = features
+    return genome
+
+
+def test_a_repair_of_none_is_reported_and_needs_no_genome():
+    """FLOW's schema: "`none` is end joining doing it, which is a choice and not
+    an omission" -- so it comes back said rather than left out."""
+    repairs, notes = repairs_for(_deletion(repair={"kind": "none"}))
+    assert [(r.locus_tag, r.kind) for r in repairs] == [("T_0001", "none")]
+    assert (repairs[0].oligo, repairs[0].arms) == (None, None)
+    assert any("end joining" in note for note in notes)
+
+
+def test_an_oligo_is_split_evenly_around_the_join():
+    """The two halves are the genome either side of the CDS, which is what
+    deleting the whole gene means."""
+    repairs, _ = repairs_for(
+        _deletion(repair={"kind": "oligo", "oligo_length_nt": 90}),
+        genome=_repair_genome("T_0001"),
+    )
+    oligo = repairs[0].oligo
+    assert len(oligo) == 90
+    assert oligo[:45] == UPSTREAM[-45:]
+    assert oligo[45:] == DOWNSTREAM[:45]
+    assert repairs[0].arms is None
+
+
+def test_an_odd_oligo_length_is_rounded_down_and_said_so():
+    repairs, notes = repairs_for(
+        _deletion(repair={"kind": "oligo", "oligo_length_nt": 91}),
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(repairs[0].oligo) == 90
+    assert any("odd" in note for note in notes)
+
+
+def test_the_arms_flank_the_gene_rather_than_the_cut():
+    """UP ends where the CDS starts and DW begins where it ends, so what
+    recombines them together removes the whole of it."""
+    genome = _repair_genome("T_0001")
+    cds_start, cds_end = len(UPSTREAM), len(UPSTREAM) + len(CDS)
+    repairs, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 150}), genome=genome
+    )
+    up, dw = repairs[0].arms
+    assert (up.start, up.end) == (cds_start - 150, cds_start)
+    assert (dw.start, dw.end) == (cds_end, cds_end + 150)
+    assert len(up.amplicon) == len(dw.amplicon) == 150
+    assert str(up.amplicon.seq) == UPSTREAM[-150:]
+    assert str(dw.amplicon.seq) == DOWNSTREAM[:150]
+    assert repairs[0].oligo is None
+
+
+def test_each_arm_comes_with_the_primers_that_make_it():
+    repairs, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 150}),
+        genome=_repair_genome("T_0001"),
+    )
+    for arm in repairs[0].arms:
+        assert str(arm.forward.seq) and str(arm.reverse.seq)
+        # Primers of an amplicon anneal at its two ends.
+        assert str(arm.amplicon.seq).startswith(str(arm.forward.seq))
+        assert arm.tm_forward > 0 and arm.tm_reverse > 0
+
+
+def test_the_arm_length_is_the_documents_and_not_a_default():
+    genome = _repair_genome("T_0001")
+    short, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 100}), genome=genome
+    )
+    longer, _ = repairs_for(
+        _deletion(repair={"kind": "arms", "arm_length_bp": 200}), genome=genome
+    )
+    assert len(short[0].arms[0].amplicon) == 100
+    assert len(longer[0].arms[0].amplicon) == 200
+
+
+@pytest.mark.parametrize(
+    "repair,setting",
+    [
+        ({"kind": "arms"}, "repair.arm_length_bp"),
+        ({"kind": "oligo"}, "repair.oligo_length_nt"),
+    ],
+)
+def test_a_repair_with_no_length_cannot_be_built(repair, setting):
+    with pytest.raises(UnhonouredSetting) as refused:
+        repairs_for(_deletion(repair=repair), genome=_repair_genome("T_0001"))
+    assert refused.value.setting == setting
+
+
+def test_one_repair_per_gene_however_many_guides_it_asks_for():
+    """FLOW says of sgrna_count that more guides is more chances and more
+    plasmids: three guides against one gene are three attempts at the same
+    deletion and share the one template."""
+    repairs, _ = repairs_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "arms", "arm_length_bp": 150},
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(repairs) == 1
+
+
+def test_the_genes_are_repaired_in_the_order_the_document_lists_them():
+    repairs, _ = repairs_for(
+        _deletion(
+            genes=[
+                {"locus_tag": "T_0002", "sgrna_count": 1},
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+            ],
+            repair={"kind": "oligo", "oligo_length_nt": 60},
+        ),
+        genome=_repair_genome("T_0001", "T_0002"),
+    )
+    assert [r.locus_tag for r in repairs] == ["T_0002", "T_0001"]
+
+
+def test_a_locus_tag_the_genome_does_not_have_is_named_not_skipped_silently():
+    repairs, notes = repairs_for(
+        _deletion(
+            genes=[{"locus_tag": "T_0404", "sgrna_count": 1}],
+            repair={"kind": "oligo", "oligo_length_nt": 60},
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert repairs == ()
+    assert any("T_0404" in note for note in notes)
+
+
+def test_the_diversify_route_repairs_nothing():
+    repairs, notes = repairs_for(
+        _deletion(
+            route="diversify", site_ids=["PS_SITE_1"], genes=[], repair={"kind": "none"}
+        )
+    )
+    assert repairs == ()
+    assert any("deletes nothing" in note for note in notes)
+
+
+def test_an_expression_document_has_nothing_to_repair():
+    with pytest.raises(UnplannedTask):
+        repairs_for(document(PLASMID))
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> one DesignSpec per guide
+# --------------------------------------------------------------------------- #
+
+#: Stand-ins for the five PCR fragments the vector closes from, long enough for a
+#: footprint to be found in each. FABRICATED, not the real AMA1 and cas9: what is
+#: checked below is that the declared order reaches the spec, which no real
+#: sequence would show better than a distinguishable one. The real ones are cut
+#: from pAC1935 by FLOW's scripts/build_invivo_fragments.py and run 383 to 5,507 bp.
+VECTOR_LIBRARY = {
+    "IVA_ESF_AMA1_PART1": (
+        "ATCTTCGAATGTGATTCGCCTTCTAAATCCTAGAAATCGGCAGCCTTCTTTTCAATCCCG"
+        "TCGCTGAACCAGCTTAGCCTTTAACAACGCTCTTAATCCTCCTCGCAGGCCTCCGTTAGT"
+    ),
+    "IVA_ESF_AMA1_PART2_SGRNA1": (
+        "GAGGTCGCGCCTTCTTGGGTCAATAAGAAAGCCGTGTTCGCCTTCGACTAGCACAGGTAT"
+        "TGTTAGTAATACCGCCCGGTCAGCAAAGAGAGTGATACAGAACAGCGCAGTCAAAATCGC"
+    ),
+    "IVA_ESF_SGRNA2_TTRPC": (
+        "ATGAAGTAGCGCCGCGGTAGCCGCCAAGCGACAATGGGCTCGTGGGCGATTGGTCACATA"
+        "ATGGTAGGCTATGCCTCCCGTCTGTGCCGCCTTAGTCTGCTATGGCAAGACCGGATACAT"
+    ),
+    "IVA_ESF_PYRG": (
+        "CTGAATGAAGTACACTCTGGTATTGGAAGTTGCGTACGTCCACAGAGCGCAGTTTACAGA"
+        "GCGCACCCCGTAAATGAGCGCCGCAAGTATCCCTCTGAGTAGTATGTTCCCGGGTATAAT"
+    ),
+    "IVA_ESF_CAS9": (
+        "CGGTTTACAAGTCGAAAAATCCCGAACACGGACGCGAGATTTGCTGTCGCAAATCGCCCC"
+        "GATCAGAGCTCCTTTTATGGTCGCGAAAGACGGGTGAATCTAACTATTGCCTGCTTGTCA"
+    ),
+}
+
+
+def _invivo(**target) -> dict:
+    """A deletion document on the one method that declares a cassette."""
+    raw = _deletion(**target)
+    raw["method"] = "gd-invivo"
+    raw["assembly"] = {"target_tm_c": 60, "homology_bp": 50, "min_footprint_nt": 15}
+    return raw
+
+
+@pytest.mark.parametrize(
+    "method,names",
+    [
+        ("gd-user", "RIBO_HH_NOD"),
+        ("gd-multiplex", "REP_LBCAS12A"),
+    ],
+)
+def test_a_method_with_no_cassette_says_which_fact_is_missing(method, names):
+    """Not merely that one is missing: gd-user's hammerhead is 25 nt of 37, and
+    gd-multiplex has every part and no declared order."""
+    raw = _invivo(repair={"kind": "none"})
+    raw["method"] = method
+    with pytest.raises(UnhonouredSetting) as refused:
+        deletion_specs(raw, library=VECTOR_LIBRARY, genome=_repair_genome("T_0001"))
+    assert refused.value.setting == "method"
+    assert names in str(refused.value)
+
+
+def test_the_vector_is_fragments_where_the_cassette_is_parts():
+    """Two declarations of two different things, for the one method that has both.
+
+    CASSETTE_BY_METHOD mirrors FLOW's `Method.cassette` and says what the sgRNA
+    cassette contains, which is what the app renders. VECTOR_BY_METHOD says what
+    goes in the tube. Confusing them is what made this route linear for a fortnight.
+    """
+    assert set(VECTOR_BY_METHOD) == set(CASSETTE_BY_METHOD) == {"gd-invivo"}
+    vector = VECTOR_BY_METHOD["gd-invivo"]
+    assert vector.count(GUIDE_SLOT) == 1
+    fragments = [e for e in vector if e != GUIDE_SLOT]
+    assert len(fragments) == 5
+    assert all(e.startswith("IVA_ESF_") for e in fragments)
+    # And no cassette element has been left in it: a part id here would be an id
+    # FLOW resolves out of its parts CSVs, which hold no fragment.
+    assert not set(vector) & set(CASSETTE_BY_METHOD["gd-invivo"]) - {GUIDE_SLOT}
+
+
+def test_the_guide_sits_between_the_two_sgrna_fragments():
+    """The 60 bp fusion tag is tRNA-20 . guide . scaffold-20, so the slot belongs
+    between the fragment that ends at the tRNA and the one that starts at the
+    scaffold -- not at either end of the vector, where it would have one neighbour."""
+    vector = VECTOR_BY_METHOD["gd-invivo"]
+    at = vector.index(GUIDE_SLOT)
+    assert vector[at - 1] == "IVA_ESF_AMA1_PART2_SGRNA1"
+    assert vector[at + 1] == "IVA_ESF_SGRNA2_TTRPC"
+
+
+def test_the_vector_reaches_the_spec_in_the_order_flow_declares():
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(plans) == 1
+    ids = [position.id for position in plans[0].spec.positions]
+    assert ids == [
+        "IVA_ESF_AMA1_PART1",
+        "IVA_ESF_AMA1_PART2_SGRNA1",
+        "T_0001_1_protospacer",
+        "IVA_ESF_SGRNA2_TTRPC",
+        "IVA_ESF_PYRG",
+        "IVA_ESF_CAS9",
+    ]
+
+
+def test_the_guide_is_what_fills_the_protospacer_slot():
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    plan_one = plans[0]
+    slot = next(p for p in plan_one.spec.positions if p.id.endswith(GUIDE_SLOT))
+    assert slot.parts[0].source.sequence == plan_one.guide.spacer
+    # And every other position is the library's own sequence, unaltered.
+    for position in plan_one.spec.positions:
+        if position.id in VECTOR_LIBRARY:
+            assert position.parts[0].source.sequence == VECTOR_LIBRARY[position.id]
+
+
+def test_the_guide_rides_in_the_tails_rather_than_being_amplified():
+    """A spacer is 20 bp. Amplifying it is a critical no_footprint for every
+    design, and it is not a fragment in any of these methods: it is built into
+    the primers that join the elements either side of it."""
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    slot = next(p for p in plans[0].spec.positions if p.id.endswith(GUIDE_SLOT))
+    assert slot.in_tail is True
+    assert [p.in_tail for p in plans[0].spec.positions].count(True) == 1
+
+
+def test_the_spec_is_circular_because_it_is_the_vector():
+    """It was linear while the spec was only the cassette, which was while
+    pAC1935 was missing and a fragment could not be written down. With the
+    template in hand the five fragments close, and the junction cas9 makes back
+    to AMA1-part1 is a primer tail like the other four."""
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert plans[0].spec.design.topology == "circular"
+
+
+def test_every_guide_is_its_own_plasmid_and_they_share_one_repair():
+    """More guides is more plasmids, and one gene is one deletion."""
+    plans, _ = deletion_specs(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "arms", "arm_length_bp": 150},
+        ),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(plans) == 3
+    assert len({p.spec.design.name for p in plans}) == 3
+    assert len({id(p.repair) for p in plans}) == 1
+    assert plans[0].repair.kind == "arms"
+
+
+def test_a_fragment_the_library_lacks_names_the_method():
+    short = {k: v for k, v in VECTOR_LIBRARY.items() if k != "IVA_ESF_PYRG"}
+    with pytest.raises(UnknownPart) as missing:
+        deletion_specs(
+            _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+            library=short,
+            genome=_repair_genome("T_0001"),
+        )
+    assert missing.value.part_id == "IVA_ESF_PYRG"
+    assert "gd-invivo" in str(missing.value)
+
+
+def test_the_assembly_settings_reach_the_spec():
+    """The same block the expression task sends, translated the same way --
+    which is why that translation is one function now."""
+    plans, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    primer_design = plans[0].spec.primer_design
+    assert primer_design.target_tm == 60
+    assert primer_design.footprint_len_min == 15
+    assert primer_design.junction.homology_length == 50
+
+
+def test_the_diversify_route_still_needs_a_cassette_for_its_site():
+    """A platform site is a guide like any other: it rides a plasmid too."""
+    plans, _ = deletion_specs(
+        _invivo(
+            route="diversify",
+            site_ids=["PS_SITE_1"],
+            genes=[],
+            repair={"kind": "none"},
+        ),
+        library={**VECTOR_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    assert len(plans) == 1
+    assert plans[0].guide.source == "PS_SITE_1"
+    assert plans[0].repair is None
+
+
+def test_the_run_wide_order_sheet_prints_a_shared_oligo_once():
+    """Two plasmids against one gene differ by the pair whose tails carry the
+    guide; everything else is bought once."""
+    plans, _ = plan_deletion(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+                repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+        offline=True,
+    )
+    frame = deletion_primer_dataframe(plans)
+    per_plasmid = sum(len(p.result.primers) for p in plans)
+    assert len(frame) < per_plasmid
+    # Shared first, which is the order it is ordered in.
+    assert list(frame["plasmids"]) == sorted(frame["plasmids"], reverse=True)
+    assert frame["plasmids"].max() == 2
+    shared = frame[frame["plasmids"] == 2]
+    own = frame[frame["plasmids"] == 1]
+    assert len(shared) + len(own) == len(frame)
+    # One pair per plasmid is the guide's own.
+    assert len(own) == 2 * len(plans)
+    for names in shared["used_by"]:
+        assert names == "T_0001 guide 1, T_0001 guide 2"
+
+
+def test_the_order_sheet_drops_the_columns_that_mean_one_design():
+    plans, _ = plan_deletion(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+                repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+        offline=True,
+    )
+    frame = deletion_primer_dataframe(plans)
+    # `primer` and `primer_id` name an oligo within ONE design and `n_uses`
+    # counts the junctions it serves there; none of the three survives a merge
+    # across designs.
+    for column in ("primer", "primer_id", "n_uses"):
+        assert column not in frame.columns
+    assert "sequence(5'-3')" in frame.columns
+
+
+def test_an_unplanned_run_has_no_order_sheet():
+    specs, _ = deletion_specs(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+                repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert deletion_primer_dataframe(specs).empty
+
+
+def test_the_guide_sheet_has_one_row_per_selected_guide():
+    plans, _ = deletion_specs(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+            repair={"kind": "none"},
+        ),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    frame = guide_dataframe(plans)
+    assert len(frame) == len(plans) == 2
+    # Numbered WITHIN the gene, which is what tells the two plasmids apart.
+    assert list(frame["n"]) == [1, 2]
+    assert set(frame["locus_tag"]) == {"T_0001"}
+    assert all(len(spacer) == 20 for spacer in frame["spacer"])
+    # GC arrives as a fraction and is read as a percentage.
+    assert all(0 <= value <= 100 for value in frame["GC (%)"])
+
+
+def test_a_library_guide_leaves_the_scored_columns_empty():
+    """A published spacer was never scored against this genome, so a 0 under
+    off_targets would be a claim nobody made."""
+    plans, _ = deletion_specs(
+        _invivo(route="diversify", site_ids=["PS_SITE_1"], genes=[],
+                repair={"kind": "none"}),
+        library={**VECTOR_LIBRARY, "PS_SITE_1": "ACGTACGTACGTACGTACGT"},
+    )
+    row = guide_dataframe(plans).iloc[0]
+    assert row["source"] == "PS_SITE_1"
+    for column in ("PAM", "strand", "location_bp", "off_targets"):
+        assert pd.isna(row[column]), column
+    # What a part id and its DNA CAN say is still said.
+    assert row["spacer"] == "ACGTACGTACGTACGTACGT"
+    assert row["GC (%)"] == 50.0
+
+
+def test_the_guide_sheet_says_nothing_about_feasibility_until_it_is_planned():
+    made = _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+                   repair={"kind": "none"})
+    genome = _repair_genome("T_0001")
+    specs, _ = deletion_specs(made, library=VECTOR_LIBRARY, genome=genome)
+    assert guide_dataframe(specs)["feasible"].isna().all()
+    plans, _ = plan_deletion(made, library=VECTOR_LIBRARY, genome=genome, offline=True)
+    assert list(guide_dataframe(plans)["feasible"]) == [True]
+
+
+def test_planning_fills_in_the_result():
+    plans, _ = plan_deletion(
+        _invivo(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}], repair={"kind": "none"}),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+        offline=True,
+    )
+    result = plans[0].result
+    assert result is not None
+    assert result.spec is plans[0].spec
+    # Five amplified parts and the guide in their tails: five PCRs, five pairs.
+    assert len(result.pcrs) == 5
+    assert len(result.primers) == 10
+    assert result.feasible
+
+
+def test_an_expression_document_is_not_a_deletion_to_specify():
+    with pytest.raises(UnplannedTask):
+        deletion_specs(document(PLASMID), library=VECTOR_LIBRARY)
+
+
+# --------------------------------------------------------------------------- #
+# A deletion document -> the primers that read the edit afterwards
+#
+# streptocad's convention, read from `checking_primers` in
+# streptocad/primers/primer_generation.py at the commit FLOW pins for its
+# polymerase list (8d668bc253791e85cae03c3d2953ac158b628722): flanking_region is
+# measured from each CDS boundary outwards and the pair is designed against that
+# whole span. Its defaults are kept, 500 bp and 65 C.
+# --------------------------------------------------------------------------- #
+
+
+def _checking(on=True, **settings) -> dict:
+    return {"on": on, **settings}
+
+
+def test_a_pair_brackets_the_gene_and_both_products_are_reported():
+    """The difference between the two IS the readout, so both are carried."""
+    genome = _repair_genome("T_0001")
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200, target_tm_c=65),
+        ),
+        genome=genome,
+    )
+    assert len(pairs) == 1
+    pair = pairs[0]
+    cds_start, cds_end = len(UPSTREAM), len(UPSTREAM) + len(CDS)
+    assert (pair.start, pair.end) == (cds_start - 200, cds_end + 200)
+    assert pair.product_bp == 400 + len(CDS)
+    assert pair.deleted_product_bp == 400
+    # Which is the whole point: one reaction, two lengths, one gene apart.
+    assert pair.product_bp - pair.deleted_product_bp == len(CDS)
+
+
+def test_the_primers_sit_at_the_two_ends_of_the_span():
+    from Bio.Seq import Seq
+
+    genome = _repair_genome("T_0001")
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=genome,
+    )
+    pair = pairs[0]
+    span = str(genome.seq)[pair.start : pair.end]
+    assert span[: len(pair.forward)] == pair.forward
+    assert str(Seq(span[-len(pair.reverse) :]).reverse_complement()) == pair.reverse
+
+
+def test_the_pair_is_named_the_way_streptocad_names_it():
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert pairs[0].forward_name == "T_0001_fwd_checking_primer"
+    assert pairs[0].reverse_name == "T_0001_rev_checking_primer"
+
+
+def test_one_pair_per_gene_however_many_guides():
+    """A colony check asks whether the gene is gone, which is one question."""
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(pairs) == 1
+
+
+def test_the_genes_come_back_in_the_documents_order():
+    """The genome hands them over in feature order; a reader matching them
+    against the card needs the order the card has."""
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[
+                {"locus_tag": "T_0002", "sgrna_count": 1},
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+            ],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001", "T_0002"),
+    )
+    assert [p.locus_tag for p in pairs] == ["T_0002", "T_0001"]
+
+
+@pytest.mark.parametrize(
+    "checking,says",
+    [
+        (_checking(on=False), "off"),
+        (None, "no checking_primers block"),
+    ],
+)
+def test_off_and_absent_are_told_apart(checking, says):
+    """The schema allows both and FLOW's serialiser always sends the block, so
+    an absent one means the document never considered the question."""
+    target = {
+        "genes": [{"locus_tag": "T_0001", "sgrna_count": 1}],
+        "repair": {"kind": "none"},
+    }
+    if checking is not None:
+        target["checking_primers"] = checking
+    pairs, notes = checking_primers_for(
+        _invivo(**target), genome=_repair_genome("T_0001")
+    )
+    assert pairs == ()
+    assert any(says in note for note in notes)
+
+
+def test_the_diversify_route_has_no_length_change_to_read():
+    pairs, notes = checking_primers_for(
+        _invivo(
+            route="diversify",
+            site_ids=["PS_SITE_1"],
+            genes=[],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        )
+    )
+    assert pairs == ()
+    assert any("deletes nothing" in note for note in notes)
+
+
+def test_a_gene_the_genome_lacks_is_named_and_the_others_still_come_back():
+    pairs, notes = checking_primers_for(
+        _invivo(
+            genes=[
+                {"locus_tag": "T_0001", "sgrna_count": 1},
+                {"locus_tag": "T_0404", "sgrna_count": 1},
+            ],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=_repair_genome("T_0001"),
+    )
+    assert [p.locus_tag for p in pairs] == ["T_0001"]
+    assert any("T_0404" in note for note in notes)
+
+
+def test_a_gene_near_a_contig_end_is_clamped_and_said_so():
+    """A negative index reads from the far end of the genome, so the flank is
+    cut short rather than wrapped -- and the shortened product is reported,
+    because that is the length the gel will show."""
+    from Bio.SeqFeature import FeatureLocation, SeqFeature
+    from pydna.dseqrecord import Dseqrecord
+
+    # The CDS starts 60 bp in, so a 200 bp flank cannot fit upstream.
+    genome = Dseqrecord(UPSTREAM[:60] + CDS + DOWNSTREAM)
+    genome.features = [
+        SeqFeature(
+            FeatureLocation(60, 60 + len(CDS), strand=1),
+            type="CDS",
+            qualifiers={"locus_tag": ["T_0001"]},
+        )
+    ]
+    pairs, notes = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        genome=genome,
+    )
+    assert pairs[0].start == 0
+    assert pairs[0].product_bp == 60 + len(CDS) + 200
+    assert any("nearer a contig end" in note for note in notes)
+
+
+def test_streptocads_defaults_are_what_an_unspecified_pair_gets():
+    """500 bp and 65 C, neither derived from the assembly settings: those are
+    the assembly PCRs and these are the colony checks."""
+    genome = _repair_genome("T_0001")
+    pairs, _ = checking_primers_for(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+            repair={"kind": "none"},
+            checking_primers=_checking(),
+        ),
+        genome=genome,
+    )
+    cds_start = len(UPSTREAM)
+    # 500 is longer than the flank this fixture has, so the span clamps to it;
+    # what the default governs is that it tried for 500 and not for 200.
+    assert pairs[0].start == max(0, cds_start - 500)
+    assert pairs[0].tm_forward > 60
+
+
+def test_the_checking_pair_rides_on_every_design_for_that_gene():
+    plans, _ = deletion_specs(
+        _invivo(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+            repair={"kind": "none"},
+            checking_primers=_checking(flanking_bp=200),
+        ),
+        library=VECTOR_LIBRARY,
+        genome=_repair_genome("T_0001"),
+    )
+    assert len(plans) == 2
+    assert all(p.checking is not None for p in plans)
+    # One gene, one check: the two designs point at the same pair.
+    assert len({id(p.checking) for p in plans}) == 1
+
+
+def test_an_expression_document_has_no_edit_to_check():
+    with pytest.raises(UnplannedTask):
+        checking_primers_for(document(PLASMID))
