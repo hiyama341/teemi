@@ -295,10 +295,15 @@ def Nt_Bbc_CI(linearized_vector):
     are the uracil tails of primers CSN389 and CSN390 in Nodvig 2015 S1 Table,
     with the terminal U written as T.
 
-    The recognition check is the PacI proximal half of the linker, measured in
-    pAC572 and pAC573, where a nicked vector has:
-      - The first 6 bases of the Crick strand equal to "TAAACC"
-      - The last 6 bases of the Watson strand equal to "TTTAAT"
+    The recognition check is the two released oligos themselves, so the bases
+    that are verified and the bases that are stripped are the same bases. It
+    checks six before and stripped seven, which accepted a linker one base off
+    in either half and nicked it anyway: TAAACC and TTTAAT both still hold on
+    GCTGAAGGTTTAATTAAGACCTCAGC, and the vector came back with AGGTTTAAT where
+    the ordered primers carry GGGTTTAAT. Crick's 5' end is the far end of the
+    molecule, so the two 7-mers between them pin both ends. The last 6 bases of
+    watson are checked as well, as they were before, since they are the
+    overhang the near end is left with.
 
     Parameters
     ----------
@@ -319,7 +324,8 @@ def Nt_Bbc_CI(linearized_vector):
     ValueError
         If the expected nicking sequence is not found.
     """
-    if (linearized_vector.seq.crick[:6] == "TAAACC" and
+    if (linearized_vector.seq.watson[:7] == "TAAGACC" and
+        linearized_vector.seq.crick[:7] == "TAAACCC" and
         linearized_vector.seq.watson[-6:] == "TTTAAT"):
         return Dseq(
             watson=linearized_vector.seq.watson[7:],

@@ -417,6 +417,25 @@ def test_Nt_Bbc_CI_raises_without_nicking_site():
         Nt_Bbc_CI(linearized_vector)
 
 
+def test_Nt_Bbc_CI_refuses_a_linker_that_is_one_base_off():
+    # A check of six bases against a strip of seven accepted both of these and
+    # nicked them, which is the one failure this function can have that nothing
+    # downstream would notice: the vector comes back looking nicked and its
+    # overhang is not what the ordered primers anneal to. The first mutates the
+    # half the crick oligo is read off, the second the half the watson oligo is
+    # read off, and both leave TAAACC and TTTAAT in place.
+    for linker, seed in (('GCTGAAGGTTTAATTAAGACCTCAGC', 26),
+                         ('GCTGAGGGTTTAATTAAAACCTCAGC', 27)):
+        vector = Dseqrecord(_random_dna(60, seed) + linker, circular=True)
+        linearized_vector, = vector.cut(PacI)
+
+        assert linearized_vector.seq.crick[:6] == 'TAAACC'
+        assert linearized_vector.seq.watson[-6:] == 'TTTAAT'
+
+        with pytest.raises(ValueError, match='No nicking sequence found'):
+            Nt_Bbc_CI(linearized_vector)
+
+
 def test_casembler_verbose_writes_genbank_files(tmp_path, monkeypatch):
     site_seq = _random_dna(300, 11)
     genome_seq = _random_dna(50, 12) + site_seq + _random_dna(50, 13)
