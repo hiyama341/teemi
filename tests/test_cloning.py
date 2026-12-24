@@ -273,6 +273,7 @@ def test_find_all_occurences_of_a_sequence():
 import random
 import pandas as pd
 import pytest
+from Bio.Restriction import PacI
 from pydna.dseq import Dseq
 
 
@@ -374,16 +375,39 @@ def test_nicking_enzyme_without_recognition_site(capsys):
 
 
 def test_Nt_Bbc_CI():
-    watson = 'GCGATCGCT' + _random_dna(26, 23) + 'TTTAAT'
-    crick = 'TAAACC' + str(Seq(watson).reverse_complement()) + 'GC'
-    linearized_vector = Dseqrecord(Dseq(watson=watson, crick=crick, ovhg=2))
+    # The real PacI/Nt.BbvCI linker, byte identical in pAC572 and pAC573, in a
+    # minimal circle cut with PacI rather than a vector built strand by strand:
+    # the geometry then comes from the enzyme, as it does on a real plasmid,
+    # instead of being asserted by whoever wrote the test. The 26 nt is carried
+    # here because teemi's test data holds no pFC/pAC map and a test of this
+    # library should not reach into another repository for one.
+    linker = 'GCTGAGGGTTTAATTAAGACCTCAGC'
+    vector = Dseqrecord(_random_dna(60, 25) + linker, circular=True)
+    linearized_vector, = vector.cut(PacI)
+
+    # PacI cuts TTAAT^TAA, so the input carries a 2 nt 3' overhang and the
+    # linker halves sit at the ends exactly as they do in pAC573.
+    assert linearized_vector.seq.ovhg == 2
+    assert linearized_vector.seq.watson[-14:] == 'GCTGAGGGTTTAAT'
+    assert linearized_vector.seq.crick[-14:] == 'GCTGAGGTCTTAAT'
 
     nicked = Nt_Bbc_CI(linearized_vector)
 
     assert isinstance(nicked, Dseq)
-    assert nicked.watson == watson[6:]
-    assert nicked.crick == crick[6:]
-    assert nicked.ovhg == 8
+    # Nt.BbvCI nicks CC^TCAGC, so the oligos it releases are 7-mers, one off
+    # each strand's 5' end.
+    assert linearized_vector.seq.watson[:7] == 'TAAGACC'
+    assert linearized_vector.seq.crick[:7] == 'TAAACCC'
+    assert nicked.watson == linearized_vector.seq.watson[7:]
+    assert nicked.crick == linearized_vector.seq.crick[7:]
+
+    # Which leaves 9 nt 3' overhangs: the tails of CSN389 and CSN390 in
+    # Nodvig 2015 S1 Table, with the terminal U written as T.
+    assert nicked.ovhg == 9
+    assert nicked.watson[-9:] == 'GGGTTTAAT'
+    assert nicked.crick[-9:] == 'GGTCTTAAT'
+    assert nicked.three_prime_end() == ("3'", 'gggtttaat')
+    assert nicked.five_prime_end() == ("3'", 'ggtcttaat')
 
 
 def test_Nt_Bbc_CI_raises_without_nicking_site():

@@ -286,36 +286,45 @@ def nicking_enzyme(vector):
 
 def Nt_Bbc_CI(linearized_vector):
     """
-    Simulate nicking with Nt.Bbc.CI for USER cloning.
+    Simulate nicking with Nt.BbvCI for USER cloning.
 
-    This enzyme nicks a vector that has:
+    The enzyme nicks CC^TCAGC, two bases into its site, so on a PacI
+    linearised pFC/pAC vector it releases a 7-mer off each strand's 5' end --
+    TAAGACC off watson and TAAACCC off crick -- and what is left is a 9 nt 3'
+    overhang at each end: GGGTTTAAT on watson and GGTCTTAAT on crick. Those two
+    are the uracil tails of primers CSN389 and CSN390 in Nodvig 2015 S1 Table,
+    with the terminal U written as T.
+
+    The recognition check is the PacI proximal half of the linker, measured in
+    pAC572 and pAC573, where a nicked vector has:
       - The first 6 bases of the Crick strand equal to "TAAACC"
       - The last 6 bases of the Watson strand equal to "TTTAAT"
 
-    The nick is simulated by removing the first 6 bases from both strands,
-    resulting in a new Dseq with an overhang of 8 bases.
-
     Parameters
     ----------
-    linearized_vector : Dseq
-        A linearized Dseq record, typically generated with AsiSI or a similar enzyme.
+    linearized_vector : Dseqrecord
+        A linearized Dseqrecord, typically generated with PacI or a similar
+        enzyme.
 
     Returns
     -------
     Dseq
-        A new Dseq record with the nick applied, ready for USER cloning.
+        A new Dseq record with the nick applied, ready for USER cloning. Its
+        ``ovhg`` is the input's own plus the 7 bases the nick releases, so a
+        vector linearised some other way is labelled by the overhang it
+        actually has rather than by the one PacI would have left.
 
     Raises
     ------
     ValueError
         If the expected nicking sequence is not found.
     """
-    if (linearized_vector.seq.crick[:6] == "TAAACC" and 
+    if (linearized_vector.seq.crick[:6] == "TAAACC" and
         linearized_vector.seq.watson[-6:] == "TTTAAT"):
         return Dseq(
-            watson=linearized_vector.seq.watson[6:],
-            crick=linearized_vector.seq.crick[6:],
-            ovhg=8
+            watson=linearized_vector.seq.watson[7:],
+            crick=linearized_vector.seq.crick[7:],
+            ovhg=linearized_vector.seq.ovhg + 7
         )
     else:
         raise ValueError("ERROR: No nicking sequence found.")
