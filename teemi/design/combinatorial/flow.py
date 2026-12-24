@@ -1911,7 +1911,7 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
         ) from unnickable
 
 
-def _user_cassette(guide: Guide, number: int, plasmid_id, nicked, template):
+def _user_cassette(guide: Guide, number: int, plasmid_id: str, nicked, template):
     """One guide -> its two amplicons and the plasmid they close.
 
     The chemistry, with no document in it, so the molecules can be read without
@@ -1951,12 +1951,13 @@ def _user_cassette(guide: Guide, number: int, plasmid_id, nicked, template):
     # better answer than a score. `looped` is the third: it raises rather than
     # handing back an open molecule, so a cassette that exists is one that
     # closed. Not the homology graph search, which has no defined overhang to
-    # work from and did not terminate in 120 s on a vector this size.
+    # work from and, when this route was scoped, did not terminate in 120 s on a
+    # vector this size.
     product = (Dseqrecord(nicked) + USER_enzyme(up) + USER_enzyme(dw)).looped()
     return UserCassette(plasmid_id=plasmid_id, up=up, dw=dw, product=product)
 
 
-def _user_primer_rows(cassette: "UserCassette") -> list:
+def _user_primer_rows(cassette: UserCassette) -> list:
     """One cassette's four oligos as order-sheet rows.
 
     ``primer_dataframe``'s shape minus every column a USER primer has no answer
@@ -2270,9 +2271,10 @@ def plan_deletion(
 
     ONE DOOR FOR BOTH ROUTES, because a caller holds a document rather than a
     method: ``gd-user`` goes to :func:`user_cassettes_for`, which builds its
-    molecules outright and never reaches ``plan``. Of ``plan_kwargs`` only
-    ``offline`` means anything there -- ``include_designs`` asks for records a
-    planner writes and this route has no planner.
+    molecules outright and never reaches ``plan``. Of what that route is handed
+    only ``offline`` means anything -- ``include_designs`` asks for records a
+    planner writes, and ``policy`` carries the bounds a planner is scored
+    against, so neither has anything to act on where there is no planner.
     """
     from teemi.design.combinatorial.report import plan
     from teemi.design.combinatorial.sources import SourceResolver
