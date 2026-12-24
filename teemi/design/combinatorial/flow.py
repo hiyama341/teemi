@@ -2067,9 +2067,9 @@ def user_cassettes_for(
     # of the SpCas9 scaffold, copied off pFC334. Building it around a Cas12a
     # spacer would put a working Cas9 scaffold behind a guide that cannot use
     # it, and the product would close and verify, because what gets verified is
-    # the molecule that was designed. Today every Cpf1 and MAD7 plasmid is
-    # refused one step earlier for want of a map; this is the refusal that
-    # survives the day one of those maps lands.
+    # the molecule that was designed. This runs BEFORE `nicked_vector_for`, so
+    # it is the live refusal every Cpf1 and MAD7 `gd-user` document gets today,
+    # rather than one waiting for a map to land.
     if doc.target.nuclease != "Cas9":
         raise UnhonouredSetting(
             "nuclease",
@@ -2091,6 +2091,25 @@ def user_cassettes_for(
         genome = _genome_of(doc, cache_dir)
 
     guides, notes = guides_for(doc, library=library, genome=genome)
+
+    # AND THE SPACER, which the nuclease field above cannot see. `diversify`
+    # takes its guide out of the library by `site_ids` rather than from the
+    # nuclease, so a document declaring Cas9 and naming a curated Cas12a or MAD7
+    # protospacer walks straight past that check, and most of the ones FLOW
+    # curates for those two are 21 to 23 nt. Length is the whole constraint:
+    # whatever arrives is cloned in whole, and a plasmid carrying a 23 nt spacer
+    # in front of a 28 nt SpCas9 scaffold closes, verifies and would be ordered.
+    # The field named is the one the user would change, which is where the
+    # spacer came from and not the nuclease they correctly declared.
+    for guide in guides:
+        if len(guide.spacer) != 20:
+            raise UnhonouredSetting(
+                "site_ids" if doc.target.route == "diversify" else "library_guides",
+                f"guide {guide.source!r} is {len(guide.spacer)} nt and this "
+                f"cassette's scaffold is SpCas9's, which completes a 20 nt "
+                f"spacer; one of another length would be cloned in whole and "
+                f"the product would close around it",
+            )
     repairs, repair_notes = repairs_for(doc, genome=genome, cache_dir=cache_dir)
     checks, check_notes = checking_primers_for(
         doc, genome=genome, cache_dir=cache_dir, offline=offline

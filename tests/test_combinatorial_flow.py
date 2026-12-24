@@ -2300,8 +2300,8 @@ def test_the_cassette_is_not_built_around_a_guide_its_scaffold_cannot_serve():
     """The 3' primer's footprint is 28 nt of the SpCas9 scaffold, so a Cas12a
     spacer in front of it is a working Cas9 scaffold behind a guide that cannot
     use it -- and the plasmid closes, because what closes is what was designed.
-    Every Cpf1 plasmid is refused one step earlier for want of a map today;
-    this is the refusal that outlives the day one of those maps lands."""
+    It runs before the map is resolved, so it is the refusal every Cpf1 and
+    MAD7 `gd-user` document gets today, not one waiting for a map to land."""
     with pytest.raises(UnhonouredSetting) as refused:
         plan_deletion(
             _user(nuclease="Cpf1/Cas12a", genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
@@ -2310,6 +2310,28 @@ def test_the_cassette_is_not_built_around_a_guide_its_scaffold_cannot_serve():
         )
     assert refused.value.setting == "nuclease"
     assert "Cpf1/Cas12a" in str(refused.value)
+
+
+def test_a_cas12a_site_does_not_slip_past_a_check_that_reads_the_nuclease():
+    """The refusal above reads `target.nuclease`, and `diversify` does not take
+    its guide from the nuclease: it reads one out of the library by `site_ids`.
+    So a document declaring Cas9 and naming `PS_CAS12A_A1`, which FLOW curates
+    at 23 nt off Dahlmann 2025, used to build a closed plasmid carrying that
+    spacer in front of the 28 nt SpCas9 scaffold, feasible and undiagnosed.
+    Most of the Cas12a and MAD7 protospacers FLOW curates are 21 to 23 nt, so
+    the length is checked rather than the field the length came from."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        plan_deletion(
+            _user(route="diversify", site_ids=["PS_CAS12A_A1"], genes=[]),
+            library={
+                **_user_library(),
+                "PS_CAS12A_A1": "AGCAGCTGCTGGACCATCACAAC",
+            },
+        )
+    # The site, not the nuclease: Cas9 is what the user correctly declared.
+    assert refused.value.setting == "site_ids"
+    assert "PS_CAS12A_A1" in str(refused.value)
+    assert "23 nt" in str(refused.value)
 
 
 def test_the_template_the_fragments_come_from_is_named_when_it_is_missing():
