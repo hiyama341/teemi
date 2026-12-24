@@ -97,6 +97,7 @@ __all__ = [
     "deletion_specs",
     "guide_dataframe",
     "guides_for",
+    "nicked_vector_for",
     "plan_deletion",
     "repairs_for",
     "UndecidedPosition",
@@ -201,6 +202,34 @@ CASSETTE_BLOCKED_BY_METHOD = {
         "spacer alternate, and where the tRNA sits among them, is not declared "
         "anywhere; guessing the order of an array is guessing the design"
     ),
+}
+
+#: Where to fetch the map of a plasmid FLOW can offer for ``gd-user`` and has no
+#: sequence for, read off ``data/external/fungal/plasmids.csv`` in FLOW: the
+#: plasmid rows whose ``user_cassette`` is ``empty`` and whose ``nuclease`` is
+#: set, which is what the app's picker gates on.
+#:
+#: IT EXISTS FOR THE REFUSAL, the same way :data:`CASSETTE_BLOCKED_BY_METHOD`
+#: does. A ``gd-user`` document can name any of these and none of them is on
+#: disk, so the honest answer is a refusal pointing at a fetchable file rather
+#: than at a defect. Delete an entry the day its map lands in FLOW -- the id is
+#: no longer needed once the sequence resolves -- and never guess one: a plasmid
+#: absent from here is refused by name and without an Addgene id.
+ADDGENE_BY_PLASMID = {
+    "pFC330": "87842",
+    "pFC331": "87843",
+    "pFC332": "87845",
+    "pFC333": "87844",
+    "pAC1430": "127981",
+    "pAC1748": "127982",
+    "pAC1749": "127983",
+    "pAC1750": "127984",
+    "pDIV298": "204957",
+    "pDIV299": "204967",
+    "pDIV300": "204968",
+    "pDIV301": "204969",
+    "pDIV302": "204973",
+    "pDIV303": "204978",
 }
 
 #: FLOW's nuclease names against the ``cas_type`` the guide finder knows.
@@ -1686,6 +1715,83 @@ def deletion_specs(
     if not plans:
         notes = notes + ("no guide survived, so there is nothing to design",)
     return tuple(plans), notes
+
+
+def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
+    """``target.plasmid_id`` -> the nicked vector a USER cassette goes into.
+
+    The other half of what :func:`deletion_specs` resolves, for the method whose
+    vector is not a table entry: ``gd-invivo`` assembles its plasmid out of the
+    fragments :data:`VECTOR_BY_METHOD` names, while ``gd-user`` clones into a
+    deposited one the user picked on a screen. One method, many vectors, so the
+    plasmid arrives per document and is resolved through the same ``library``
+    mapping every other sequence comes out of.
+
+    Parameters
+    ----------
+    plasmid_id : str
+        ``target.plasmid_id``, by the name FLOW's ``plasmids.csv`` calls it in
+        its ``plasmid_name`` column.
+    library : Mapping[str, str]
+        ``part_id`` to DNA, as :func:`deletion_specs` takes it, with FLOW's
+        plasmid maps merged in.
+
+    Returns
+    -------
+    Dseq
+        PacI linearised and nicked, carrying the two 9 nt 3' overhangs
+        :func:`~teemi.design.cloning.Nt_Bbc_CI` leaves, which are what a USER
+        primer's uracil tail anneals to.
+
+    Raises
+    ------
+    UnhonouredSetting
+        If the plasmid has no map in the library, no PacI site, or more than
+        one. NO FALLBACK, and the reason is that every fallback here designs
+        against a molecule nobody has: substituting a mapped plasmid for an
+        unmapped one builds the right cassette into the wrong backbone, and
+        nicking a plasmid whose cassette is already occupied plans a cloning
+        step that cannot physically happen. Both verify happily afterwards,
+        because what is verified is the molecule that was designed.
+    """
+    from Bio.Restriction import PacI
+    from pydna.dseqrecord import Dseqrecord
+
+    from teemi.design.cloning import Nt_Bbc_CI
+
+    sequence = library.get(plasmid_id)
+    if not sequence:
+        addgene = ADDGENE_BY_PLASMID.get(plasmid_id)
+        raise UnhonouredSetting(
+            "plasmid_id",
+            f"{plasmid_id!r} has no map in the library, so there is no sequence "
+            + (
+                f"to linearise; its map is Addgene {addgene}"
+                if addgene
+                else "to linearise, and no Addgene id for it is recorded here"
+            ),
+        )
+
+    # The cut and not a count of ``TTAATTAA``: a site straddling the origin of a
+    # circular map is a site, and a string search over the written-down sequence
+    # misses it.
+    cuts = Dseqrecord(sequence, circular=True).cut(PacI)
+    if not cuts:
+        raise UnhonouredSetting(
+            "plasmid_id",
+            f"{plasmid_id!r} has no PacI site to linearise at; in a USER vector "
+            "that means the cassette is occupied and the site was consumed "
+            "closing it, so there is nothing left to clone into",
+        )
+    if len(cuts) > 1:
+        raise UnhonouredSetting(
+            "plasmid_id",
+            f"{plasmid_id!r} has {len(cuts)} PacI sites and a USER vector is "
+            "linearised at one, so which of them the cassette goes in at is not "
+            "declared anywhere; picking one is picking the design",
+        )
+
+    return Nt_Bbc_CI(cuts[0])
 
 
 def guide_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:

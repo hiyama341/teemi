@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 import teemi.design.combinatorial as cb
 from teemi.design.combinatorial.flow import (
+    ADDGENE_BY_PLASMID,
     GUIDE_SLOT,
     CASSETTE_BY_METHOD,
     TOPOLOGY_BY_METHOD,
@@ -42,6 +43,7 @@ from teemi.design.combinatorial.flow import (
     from_flow,
     guide_dataframe,
     guides_for,
+    nicked_vector_for,
     plan_deletion,
     plan_flow,
     repairs_for,
@@ -1897,3 +1899,86 @@ def test_the_checking_pair_rides_on_every_design_for_that_gene():
 def test_an_expression_document_has_no_edit_to_check():
     with pytest.raises(UnplannedTask):
         checking_primers_for(document(PLASMID))
+
+
+# --------------------------------------------------------------------------- #
+# A plasmid id -> the nicked vector a USER cassette goes into
+#
+# The 26 nt PacI/Nt.BbvCI linker below is byte identical in pAC572 and pAC573,
+# the two deposited USER vectors with a map in FLOW. It is carried here rather
+# than read from one, because teemi's test data holds no plasmid map and a test
+# of this library should not reach into another repository for one. The
+# geometry still comes from the enzyme: the vector is a circle PacI cuts.
+# --------------------------------------------------------------------------- #
+
+USER_LINKER = "GCTGAGGGTTTAATTAAGACCTCAGC"
+
+
+def _user_vector(sequence: str) -> str:
+    """A circular plasmid sequence carrying the linker once."""
+    return CDS + USER_LINKER + sequence
+
+
+def test_a_plasmid_resolves_to_the_two_overhangs_a_user_primer_anneals_to():
+    """The 9-mers, by name. GGGTTTAAT and GGTCTTAAT are the uracil tails of
+    CSN389 and CSN390 in Nodvig 2015 S1 Table with the terminal U written as T,
+    so the vector and the primers anybody orders are the same measurement read
+    from two sources."""
+    nicked = nicked_vector_for("pAC573", library={"pAC573": _user_vector(FLANK)})
+
+    assert nicked.ovhg == 9
+    assert nicked.watson[-9:] == "GGGTTTAAT"
+    assert nicked.crick[-9:] == "GGTCTTAAT"
+    assert nicked.three_prime_end() == ("3'", "gggtttaat")
+    assert nicked.five_prime_end() == ("3'", "ggtcttaat")
+
+
+def test_a_plasmid_with_no_map_is_named_with_where_to_fetch_it():
+    """The refusal this route ships with. Every plasmid the app can offer for
+    `gd-user` is an Addgene deposit nobody has downloaded, so the answer points
+    at a fetchable file rather than at a defect -- and never at another
+    plasmid's backbone."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        nicked_vector_for("pFC332", library={"pAC573": _user_vector(FLANK)})
+
+    assert refused.value.setting == "plasmid_id"
+    assert "pFC332" in str(refused.value)
+    assert ADDGENE_BY_PLASMID["pFC332"] in str(refused.value)
+
+
+def test_a_plasmid_absent_from_the_addgene_table_is_still_refused_by_name():
+    """No id is invented for one. pAC1935 is a real map in FLOW and no Addgene
+    deposit: the authors supplied it."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        nicked_vector_for("pAC1935", library={})
+
+    assert "pAC1935" in str(refused.value)
+    assert "no Addgene id" in str(refused.value)
+
+
+def test_a_plasmid_whose_cassette_is_occupied_is_refused_rather_than_nicked():
+    """pFC334 is the USER product and has no PacI site, because closing the
+    product consumed it. Nicking it anyway would plan a cloning step that cannot
+    physically happen, and the plan would verify: what gets verified is the
+    molecule that was designed."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        nicked_vector_for("pFC334", library={"pFC334": CDS + FLANK})
+
+    assert refused.value.setting == "plasmid_id"
+    assert "pFC334" in str(refused.value)
+    assert "PacI" in str(refused.value)
+
+
+def test_two_paci_sites_are_not_chosen_between():
+    two = _user_vector(FLANK + USER_LINKER + FLANK)
+    with pytest.raises(UnhonouredSetting) as refused:
+        nicked_vector_for("pTWO", library={"pTWO": two})
+
+    assert "2 PacI sites" in str(refused.value)
+
+
+def test_a_plasmid_without_the_nicking_linker_is_not_quietly_nicked():
+    """PacI linearises plenty that Nt.BbvCI cannot nick, and `Nt_Bbc_CI` is
+    what says so."""
+    with pytest.raises(ValueError, match="No nicking sequence found"):
+        nicked_vector_for("pNOLINKER", library={"pNOLINKER": CDS + "TTAATTAA" + FLANK})
