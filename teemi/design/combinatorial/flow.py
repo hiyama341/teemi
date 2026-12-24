@@ -92,6 +92,8 @@ __all__ = [
     "TargetGene",
     "UnhonouredSetting",
     "UnplannedTask",
+    "USER_TEMPLATE",
+    "UserCassette",
     "checking_primers_for",
     "deletion_primer_dataframe",
     "deletion_specs",
@@ -100,6 +102,7 @@ __all__ = [
     "nicked_vector_for",
     "plan_deletion",
     "repairs_for",
+    "user_cassettes_for",
     "UndecidedPosition",
     "UnknownPart",
     "from_flow",
@@ -203,6 +206,57 @@ CASSETTE_BLOCKED_BY_METHOD = {
         "anywhere; guessing the order of an array is guessing the design"
     ),
 }
+
+#: What a ``gd-user`` guide's two PCR fragments are amplified from, in Nodvig
+#: 2015's own words (Figure 2): "The two PCR fragments necessary for
+#: construction of the sgRNA gene, are both obtained by using pFC334 as
+#: template".
+#:
+#: THE TEMPLATE AND NEVER A RECIPIENT. pFC334 is the deposited USER *product*,
+#: and closing it consumed its PacI site -- which is why
+#: :func:`nicked_vector_for` refuses it as a vector by name. The two roles are
+#: the same plasmid on purpose: the constant parts of the cassette are copied
+#: off the one molecule that already carries them.
+USER_TEMPLATE = "pFC334"
+
+#: The two universal primers that face the vector, whole, from Nodvig 2015 S1
+#: Table rows 35 and 36 (``pone.0133085.s007.docx``): CSN389 "PgpdA-pac-up-fwd"
+#: and CSN390 "TtrpC-short-pac-dw-rv". Each is a 9 nt uracil tail on a 20 nt
+#: footprint, and the tails are the two overhangs
+#: :func:`~teemi.design.cloning.Nt_Bbc_CI` leaves with the terminal T written as
+#: U -- so what the enzyme cuts and what anybody orders are one measurement read
+#: from two sources. SHARED BY EVERY DESIGN IN A RUN, since neither touches the
+#: guide.
+USER_VECTOR_FWD = "GGGTTTAAU" + "GCGTAAGCTCCCTAATTGGC"
+USER_VECTOR_RV = "GGTCTTAAU" + "GAGCCAAGAGCGGATTCCTC"
+
+#: The two halves of the sgRNA 5' primer, which the guide's hammerhead arm goes
+#: between: S1 Table rows 37, 39 and 41 (CSN414, CSN421, CSN444) are all
+#: ``USER_ARM_HEAD`` + the guide's own first 6 nt + ``USER_ARM_FOOTPRINT``, and
+#: the paper calls that a 39 nt tail, which is what these two sum to minus the
+#: footprint.
+#:
+#: SIX BASES THAT CANNOT BE A PART. The head is the reverse complement of the
+#: hammerhead's first 33 bases, so on the product the 6 nt it carries land
+#: immediately 5' of the core, reverse complemented -- which is the paper's "6 bp
+#: inverted repeat of the 5'-end of the protospacer, which needs to be present in
+#: the HH sequence, where it serves to complete the HH cleavage site". A fixed
+#: part list cannot state a sequence that is a function of the guide, which is
+#: why ``gd-user`` has no :data:`CASSETTE_BY_METHOD` row and no vector one.
+USER_ARM_HEAD = "AGCTTACUCGTTTCGTCCTCACGGACTCATCAG"
+USER_ARM_FOOTPRINT = "CGGTGATGTCTGCTCAAGCG"
+
+#: The two halves of the sgRNA 3' primer, which the whole 20 nt protospacer goes
+#: between: S1 Table rows 38, 40 and 42 (CSN416, CSN422, CSN445) are all
+#: ``USER_SPACER_HEAD`` + the guide + ``USER_SPACER_FOOTPRINT``, a 32 nt tail on
+#: a 28 nt footprint in the sgRNA scaffold.
+#:
+#: THE HEAD IS THE HAMMERHEAD'S LAST 12 BASES, so the two fragments overlap by
+#: the 8 nt ``AGTAAGCT`` inside the ribozyme core and that overlap is the USER
+#: junction between them -- both primers carry their uracil at index 7. The split
+#: is the paper's, not a choice made here.
+USER_SPACER_HEAD = "AGTAAGCUCGTC"
+USER_SPACER_FOOTPRINT = "GTTTTAGAGCTAGAAATAGCAAGTTAAA"
 
 #: Where to fetch the map of a plasmid FLOW can offer for ``gd-user`` and has no
 #: sequence for, read off ``data/external/fungal/plasmids.csv`` in FLOW: the
@@ -716,14 +770,66 @@ class DeletionPlan(NamedTuple):
 
     ``result`` is filled by :func:`plan_deletion` and left empty by the specs
     alone, the same split :func:`from_flow` and :func:`plan_flow` already make.
+
+    ``spec`` IS EMPTY ON THE ONE METHOD THAT CLONES, and that is a statement
+    rather than an omission: ``gd-invivo`` assembles a plasmid out of fragments
+    and so has junctions to plan, while ``gd-user`` clones two amplicons into a
+    deposited vector at overhangs the enzyme fixes. There is nothing for
+    ``plan`` to decide, so there is no :class:`DesignSpec` to carry, and its
+    ``result`` is a :class:`UserCassette` where the other method's is a
+    ``DesignResult``.
     """
 
     locus_tag: str
     guide: Guide
-    spec: DesignSpec
+    spec: Optional[DesignSpec] = None
     repair: Optional[RepairTemplate] = None
     checking: Optional[CheckingPair] = None
     result: Optional[Any] = None
+
+
+class UserCassette(NamedTuple):
+    """One guide's RGR cassette, built and closed in its chosen plasmid.
+
+    What ``gd-user`` puts in :attr:`DeletionPlan.result`, where ``gd-invivo``
+    puts a ``DesignResult``. IT IS NOT ONE AND DOES NOT IMITATE ONE. A
+    ``DesignResult`` is what ``plan`` returns once it has searched footprints,
+    tuned overhangs and scored junctions; every oligo here is transcribed from
+    Nodvig 2015 S1 Table with 6 or 20 bases of the guide spliced into the middle,
+    so there is nothing to score and a result shaped like a planned one would be
+    claiming diagnostics nobody computed.
+
+    ``up`` is the PgpdA-side amplicon and ``dw`` the sgRNA-side one, each
+    carrying the two primers that made it, and ``product`` is the closed
+    plasmid. Order the four oligos, run the two PCRs, USER them together with
+    the nicked vector in one step.
+    """
+
+    plasmid_id: str
+    up: Any
+    dw: Any
+    product: Any
+
+    @property
+    def primers(self) -> Tuple[Any, ...]:
+        """The four oligos, in the order they sit along the product."""
+        return (
+            self.up.forward_primer,
+            self.up.reverse_primer,
+            self.dw.forward_primer,
+            self.dw.reverse_primer,
+        )
+
+    @property
+    def feasible(self) -> bool:
+        """Whether the plasmid closed, read off the molecule.
+
+        :func:`guide_dataframe` asks this of every result, and here the honest
+        answer is the one the topology gives: ligation raises rather than
+        returning an open molecule, so a cassette that exists is a cassette
+        that closed -- and this reads it back rather than restating it.
+        """
+        return bool(self.product.circular)
 
 
 class UnplannedTask(NotImplementedError):
@@ -1791,7 +1897,234 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
             "declared anywhere; picking one is picking the design",
         )
 
-    return Nt_Bbc_CI(cuts[0])
+    try:
+        return Nt_Bbc_CI(cuts[0])
+    except ValueError as unnickable:
+        # PacI linearises plenty that Nt.BbvCI cannot nick, and the plasmid is a
+        # field the user picked on a screen -- so the refusal has to name that
+        # field. A bare ValueError out of the chemistry is a 500 at the API
+        # boundary, which reads as a defect rather than as an answer.
+        raise UnhonouredSetting(
+            "plasmid_id",
+            f"{plasmid_id!r} has a PacI site with no Nt.BbvCI linker around it, "
+            f"so there is no USER overhang to clone into: {unnickable}",
+        ) from unnickable
+
+
+def _user_cassette(guide: Guide, number: int, plasmid_id, nicked, template):
+    """One guide -> its two amplicons and the plasmid they close.
+
+    The chemistry, with no document in it, so the molecules can be read without
+    a genome: :func:`user_cassettes_for` is what turns a document into calls of
+    this.
+    """
+    from pydna.amplify import pcr
+    from pydna.dseqrecord import Dseqrecord
+    from pydna.primer import Primer
+
+    from teemi.design.cloning import USER_enzyme
+
+    name = f"{guide.locus_tag}_{number}"
+    up = pcr(
+        Primer(USER_VECTOR_FWD, name="PgpdA-pac-up-fwd"),
+        # The guide's own first 6 nt, written forwards: this is a reverse
+        # primer, so they land on the product reverse complemented, which is the
+        # inverted repeat the hammerhead needs to cleave at the guide's 5' end.
+        Primer(
+            USER_ARM_HEAD + guide.spacer[:6] + USER_ARM_FOOTPRINT,
+            name=f"{name}_RGR_rv",
+        ),
+        template,
+    )
+    dw = pcr(
+        Primer(
+            USER_SPACER_HEAD + guide.spacer + USER_SPACER_FOOTPRINT,
+            name=f"{name}_RGR_fwd",
+        ),
+        Primer(USER_VECTOR_RV, name="TtrpC-short-pac-dw-rv"),
+        template,
+    )
+
+    # THE VERIFICATION IS THE LIGATION. Three defined overhangs -- 9 nt at each
+    # vector end and the 8 nt inside the ribozyme between the amplicons -- so
+    # pydna refuses the join outright when any of them is wrong, which is a
+    # better answer than a score. `looped` is the third: it raises rather than
+    # handing back an open molecule, so a cassette that exists is one that
+    # closed. Not the homology graph search, which has no defined overhang to
+    # work from and did not terminate in 120 s on a vector this size.
+    product = (Dseqrecord(nicked) + USER_enzyme(up) + USER_enzyme(dw)).looped()
+    return UserCassette(plasmid_id=plasmid_id, up=up, dw=dw, product=product)
+
+
+def _user_primer_rows(cassette: "UserCassette") -> list:
+    """One cassette's four oligos as order-sheet rows.
+
+    ``primer_dataframe``'s shape minus every column a USER primer has no answer
+    for. ``part_id`` says which amplicon the oligo makes, as it does there, and
+    ``primer_name`` carries the role rather than a number because two of the
+    four are the same molecule in every design in the run.
+    """
+    return [
+        {
+            "part_id": part_id,
+            "primer_name": primer.name,
+            "direction": direction,
+            "length_nt": len(primer.seq),
+            "sequence(5'-3')": str(primer.seq),
+        }
+        for part_id, direction, primer in (
+            ("PgpdA side", "fwd", cassette.up.forward_primer),
+            ("PgpdA side", "rv", cassette.up.reverse_primer),
+            ("sgRNA side", "fwd", cassette.dw.forward_primer),
+            ("sgRNA side", "rv", cassette.dw.reverse_primer),
+        )
+    ]
+
+
+def user_cassettes_for(
+    document: Union[FlowDocument, Mapping],
+    *,
+    library: Mapping[str, str],
+    genome=None,
+    cache_dir=None,
+    offline: bool = True,
+) -> Tuple[Tuple[DeletionPlan, ...], Tuple[str, ...]]:
+    """A ``gd-user`` document -> one cloned plasmid per guide.
+
+    :func:`deletion_specs`'s counterpart for the method that clones rather than
+    assembles, and it returns finished molecules where that returns specs: there
+    is no :class:`DesignSpec` in between because there is nothing for ``plan`` to
+    design. Both answer with :class:`DeletionPlan`, so ``guide_dataframe``,
+    ``deletion_primer_dataframe``, ``repairs_for`` and ``checking_primers_for``
+    read a ``gd-user`` run exactly as they read a ``gd-invivo`` one.
+
+    Parameters
+    ----------
+    library : Mapping[str, str]
+        ``part_id`` to DNA, as :func:`deletion_specs` takes it, with FLOW's
+        plasmid maps merged in: both the vector ``target.plasmid_id`` names and
+        :data:`USER_TEMPLATE` are resolved through it.
+    genome, cache_dir, offline
+        As :func:`deletion_specs` takes them, and for the same three callees.
+
+    Returns
+    -------
+    plans : tuple of DeletionPlan
+        One per guide, in gene order then guide order, each with its
+        :class:`UserCassette` already in ``result``, its gene's repair and its
+        gene's checking pair.
+    notes : tuple of str
+        As :func:`deletion_specs` returns them, plus what this route honours
+        differently from the planned one.
+
+    Raises
+    ------
+    UnhonouredSetting
+        If the document chose no plasmid, if the one it chose cannot be nicked
+        (see :func:`nicked_vector_for`), or if its nuclease is not the one this
+        cassette expresses.
+    UnknownPart
+        If :data:`USER_TEMPLATE` has no map in the library.
+
+    Notes
+    -----
+    NO ``Method.cassette`` AND NO ``VECTOR_BY_METHOD`` ROW, which is why this is
+    a function rather than two table entries. Three reasons, each measured
+    rather than argued. The vector is per document: it is whichever of up to 20
+    deposited plasmids the user picked, so one method has many. The junctions
+    are 9, 8 and 9 nt where ``Junction.homology_length`` floors at 12, and they
+    are not teemi's to choose anyway -- the enzyme fixes them. And two elements
+    come from the guide rather than one: the protospacer, which ``GUIDE_SLOT``
+    could stand for, and the hammerhead's 6 nt arm, which no entry in a list of
+    part ids can express.
+    """
+    doc = (
+        document
+        if isinstance(document, FlowDocument)
+        else FlowDocument.model_validate(document)
+    )
+    if doc.task != "gene-deletion":
+        raise UnplannedTask(doc.task, doc.method)
+
+    # REFUSED ON THE FIELD, NOT AT THE DOOR. FLOW's schema says of `plasmid_id`
+    # that "Null is a real answer: the plasmid is chosen late and a document may
+    # legitimately not carry one", so a document without one is a design in
+    # progress rather than a malformed document -- the same state as a position
+    # with no part chosen. Making the mirror require it would reject a document
+    # FLOW's own schema accepts, and would report it as a bad field rather than
+    # as an undecided one.
+    plasmid_id = doc.target.plasmid_id
+    if not plasmid_id:
+        raise UnhonouredSetting(
+            "plasmid_id",
+            f"{doc.method!r} clones its cassette into a plasmid the user picks "
+            "and this document carries none, so there is no vector to cut; the "
+            "other deletion methods assemble their own and do not need one",
+        )
+
+    # The cassette expresses an SpCas9 sgRNA: its 3' primer's footprint is 28 nt
+    # of the SpCas9 scaffold, copied off pFC334. Building it around a Cas12a
+    # spacer would put a working Cas9 scaffold behind a guide that cannot use
+    # it, and the product would close and verify, because what gets verified is
+    # the molecule that was designed. Today every Cpf1 and MAD7 plasmid is
+    # refused one step earlier for want of a map; this is the refusal that
+    # survives the day one of those maps lands.
+    if doc.target.nuclease != "Cas9":
+        raise UnhonouredSetting(
+            "nuclease",
+            f"{doc.method!r} builds the Nodvig hammerhead-sgRNA-HDV cassette, "
+            f"whose scaffold is SpCas9's, and this document asks for "
+            f"{doc.target.nuclease!r}; a cassette for it is a different "
+            "architecture and is not declared anywhere",
+        )
+
+    nicked = nicked_vector_for(plasmid_id, library=library)
+    if USER_TEMPLATE not in library:
+        raise UnknownPart(USER_TEMPLATE, f"method {doc.method!r} template")
+
+    from pydna.dseqrecord import Dseqrecord
+
+    template = Dseqrecord(library[USER_TEMPLATE], circular=True)
+
+    if genome is None and doc.target.route == "gene":
+        genome = _genome_of(doc, cache_dir)
+
+    guides, notes = guides_for(doc, library=library, genome=genome)
+    repairs, repair_notes = repairs_for(doc, genome=genome, cache_dir=cache_dir)
+    checks, check_notes = checking_primers_for(
+        doc, genome=genome, cache_dir=cache_dir, offline=offline
+    )
+    notes = tuple(notes) + tuple(repair_notes) + tuple(check_notes)
+    repair_by_tag = {repair.locus_tag: repair for repair in repairs}
+    check_by_tag = {check.locus_tag: check for check in checks}
+
+    plans = []
+    seen: Dict[str, int] = {}
+    for guide in guides:
+        seen[guide.locus_tag] = seen.get(guide.locus_tag, 0) + 1
+        number = seen[guide.locus_tag]
+        plans.append(
+            DeletionPlan(
+                locus_tag=guide.locus_tag,
+                guide=guide,
+                repair=repair_by_tag.get(guide.locus_tag),
+                checking=check_by_tag.get(guide.locus_tag),
+                result=_user_cassette(
+                    guide, number, plasmid_id, nicked, template
+                ),
+            )
+        )
+
+    if not plans:
+        notes = notes + ("no guide survived, so there is nothing to design",)
+    else:
+        notes = notes + (
+            f"the cassette was cloned into {plasmid_id} from {USER_TEMPLATE} at "
+            "the overhangs Nt.BbvCI leaves, so its three junctions are the "
+            "enzyme's and carry no primer-design diagnostics: nothing was "
+            "tuned, scored or searched for a footprint",
+        )
+    return tuple(plans), notes
 
 
 def guide_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
@@ -1869,6 +2202,12 @@ def deletion_primer_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
 
     A plan with no result contributes nothing: there are no primers until it is
     planned.
+
+    A ``gd-user`` run prints four oligos a guide rather than ten, and the two
+    that face the vector are the same two in every design, so its sheet is two
+    universal rows over a pair per guide. It carries no Tm, no fold and no
+    footprint columns, because none of its primers was designed: see
+    :class:`UserCassette`.
     """
     from teemi.design.combinatorial.report import primer_dataframe
 
@@ -1881,7 +2220,11 @@ def deletion_primer_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
         label = f"{item.locus_tag} guide {seen[item.locus_tag]}"
         if item.result is None:
             continue
-        for row in primer_dataframe(item.result).to_dict("records"):
+        if isinstance(item.result, UserCassette):
+            records = _user_primer_rows(item.result)
+        else:
+            records = primer_dataframe(item.result).to_dict("records")
+        for row in records:
             oligo = row[sequence]
             if oligo not in rows:
                 rows[oligo] = row
@@ -1924,12 +2267,32 @@ def plan_deletion(
 
     Returns the same plans with ``result`` filled in. ``plan_kwargs`` go straight
     to ``plan``, so ``offline`` and ``include_designs`` work as they do there.
+
+    ONE DOOR FOR BOTH ROUTES, because a caller holds a document rather than a
+    method: ``gd-user`` goes to :func:`user_cassettes_for`, which builds its
+    molecules outright and never reaches ``plan``. Of ``plan_kwargs`` only
+    ``offline`` means anything there -- ``include_designs`` asks for records a
+    planner writes and this route has no planner.
     """
     from teemi.design.combinatorial.report import plan
     from teemi.design.combinatorial.sources import SourceResolver
 
+    doc = (
+        document
+        if isinstance(document, FlowDocument)
+        else FlowDocument.model_validate(document)
+    )
+    if doc.method == "gd-user":
+        return user_cassettes_for(
+            doc,
+            library=library,
+            genome=genome,
+            cache_dir=cache_dir,
+            offline=plan_kwargs.get("offline", True),
+        )
+
     plans, notes = deletion_specs(
-        document,
+        doc,
         library=library,
         genome=genome,
         cache_dir=cache_dir,

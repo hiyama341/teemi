@@ -32,11 +32,19 @@ from teemi.design.combinatorial.flow import (
     TOPOLOGY_BY_METHOD,
     VECTOR_BY_METHOD,
     TRANSLATED_TYPES,
+    USER_ARM_FOOTPRINT,
+    USER_ARM_HEAD,
+    USER_SPACER_FOOTPRINT,
+    USER_SPACER_HEAD,
+    USER_TEMPLATE,
+    USER_VECTOR_FWD,
+    USER_VECTOR_RV,
     FlowDocument,
     UndecidedPosition,
     UnhonouredSetting,
     UnknownPart,
     UnplannedTask,
+    UserCassette,
     checking_primers_for,
     deletion_primer_dataframe,
     deletion_specs,
@@ -1982,3 +1990,353 @@ def test_a_plasmid_without_the_nicking_linker_is_not_quietly_nicked():
     what says so."""
     with pytest.raises(ValueError, match="No nicking sequence found"):
         nicked_vector_for("pNOLINKER", library={"pNOLINKER": CDS + "TTAATTAA" + FLANK})
+
+    # And it names the field rather than letting the chemistry's own ValueError
+    # out, which would be a 500 at the API boundary for a plasmid the user
+    # picked legitimately off a screen.
+    with pytest.raises(UnhonouredSetting) as refused:
+        nicked_vector_for("pNOLINKER", library={"pNOLINKER": CDS + "TTAATTAA" + FLANK})
+    assert refused.value.setting == "plasmid_id"
+
+
+# --------------------------------------------------------------------------- #
+# A gd-user document -> one cloned plasmid per guide
+#
+# pAC573 IS A CHEMISTRY FIXTURE AND NOT AN OFFERABLE RECIPIENT. It is a real
+# deposited vector carrying the identical PacI/Nt.BbvCI linker, which is what
+# makes it the only sequence anybody has that this route can actually cut. It is
+# also the one plasmid the app will never send: `plasmidsFor` offers only
+# plasmids whose `nuclease` matches the one chosen, and pAC573's nuclease column
+# is blank. So every test below clones into it on purpose, and none of them says
+# anything about what the picker offers. Every plasmid the picker DOES offer for
+# `gd-user` is refused for want of a map, which the section above pins.
+#
+# The template is fabricated too, for the reason `_user_template` gives. The
+# round trip against the deposited pFC334 was measured outside the suite: 545 bp
+# and 424 bp amplicons, an 11,812 bp closed product, and the same two junctions
+# asserted here.
+# --------------------------------------------------------------------------- #
+
+#: The 37 nt hammerhead core, read off pFC334 7615..7651. Carried rather than
+#: derived from flow.py's two primer heads, which is the whole point: the core
+#: comes off a deposited map and the heads out of S1 Table, so asserting one
+#: against the other is two sources agreeing rather than the module agreeing
+#: with itself.
+HH_CORE = "CTGATGAGTCCGTGAGGACGAAACGAGTAAGCTCGTC"
+
+#: pFC334's own cassette, which the fabricated template below carries so that a
+#: design using any OTHER guide proves its arm and spacer came from the primers:
+#: a product carrying these instead would be a product read off the template.
+YA_ARM = "TCCGCC"
+YA_GUIDE = "GGCGGAGTATCATAACATCG"
+
+
+def _rc(dna: str) -> str:
+    return dna[::-1].translate(str.maketrans("ACGTU", "TGCAA"))
+
+
+def _user_template() -> str:
+    """A stand-in for pFC334, laid out around the four published footprints.
+
+    FABRICATED BETWEEN THEM, and that is not a weakening. Both inner primers
+    anneal OUTSIDE the cassette -- the sgRNA 5' primer in the gpdA intron and
+    the sgRNA 3' primer in the scaffold -- so the arm, the ribozyme and the
+    protospacer are entirely primer tail and the template contributes none of
+    them. A template carrying the four annealing sites in the right order and
+    orientation therefore amplifies the same two fragments pFC334 does, without
+    the suite reaching into another repository for a 17 kb map.
+
+    It carries pFC334's real cassette between the inner two sites, which is the
+    part never amplified: that is what makes template bleed-through visible.
+    """
+    return (
+        CDS
+        # CSN389's footprint, where the PgpdA fragment starts.
+        + "GCGTAAGCTCCCTAATTGGC"
+        + UPSTREAM  # stands in for the rest of PgpdA and its intron
+        + _rc(USER_ARM_FOOTPRINT)  # the sgRNA 5' primer anneals here
+        + YA_ARM + HH_CORE + YA_GUIDE  # never amplified; see above
+        + USER_SPACER_FOOTPRINT  # the sgRNA 3' primer anneals here
+        + DOWNSTREAM  # stands in for the rest of the scaffold, the HDV and TtrpC
+        + _rc("GAGCCAAGAGCGGATTCCTC")  # CSN390's footprint
+        + FLANK
+    )
+
+
+def _user_library() -> dict:
+    return {"pAC573": _user_vector(FLANK), USER_TEMPLATE: _user_template()}
+
+
+def _user(**target) -> dict:
+    """A deletion document on the method that clones into a chosen plasmid."""
+    body = {"plasmid_id": "pAC573"}
+    body.update(target)
+    return _deletion(**body)
+
+
+def test_the_two_primer_heads_are_the_hammerhead_read_from_the_other_end():
+    """S1 Table against pFC334, which is the transcription this route rests on.
+
+    `USER_ARM_HEAD` is the reverse complement of the core's first 33 bases and
+    `USER_SPACER_HEAD` is its last 12, so the two fragments overlap by the 8 nt
+    inside the ribozyme that the USER junction between them is made of. Nodvig
+    2015 gives the tails as 39 and 32 nt, which is what each head plus its share
+    of the guide comes to.
+    """
+    assert _rc(USER_ARM_HEAD) == HH_CORE[:33]
+    assert USER_SPACER_HEAD.replace("U", "T") == HH_CORE[25:]
+    # The shared 8 nt, and the uracil that releases it sits at index 7 of both.
+    assert HH_CORE[25:33] == "AGTAAGCT"
+    assert USER_ARM_HEAD.index("U") == USER_SPACER_HEAD.index("U") == 7
+    # 39 and 32, the paper's own two figures.
+    assert len(USER_ARM_HEAD) + 6 == 39
+    assert len(USER_SPACER_HEAD) + 20 == 32
+
+
+def test_a_gd_user_document_designs_instead_of_being_refused():
+    """The parity bar, as the planned route meets it: two guides is two
+    plasmids over one repair, and both close.
+
+    On the real gene the two routes were run side by side outside the suite --
+    ANIA_06635, two guides, 500 bp arms, FLOW's own primer_len_max of 100 and
+    offline -- and gave two feasible designs each, the same two spacers and
+    byte-identical arms. Here the genome is injected so nothing fetches one.
+    """
+    plans, notes = plan_deletion(
+        _user(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 2}],
+            repair={"kind": "arms", "arm_length_bp": 150},
+        ),
+        library=_user_library(),
+        genome=_repair_genome("T_0001"),
+    )
+
+    assert len(plans) == 2
+    assert all(plan.result.feasible for plan in plans)
+    assert all(plan.result.product.circular for plan in plans)
+    # TWO MOLECULES, ONE BACKBONE, ONE REPAIR. More guides is more plasmids,
+    # and a plasmid_id is what the user picked once for the document.
+    assert len({plan.result.plasmid_id for plan in plans}) == 1
+    assert len({id(plan.repair) for plan in plans}) == 1
+    assert len({str(plan.result.product.seq) for plan in plans}) == 2
+    assert plans[0].repair.kind == "arms"
+    assert any("Nt.BbvCI" in note for note in notes)
+
+
+def test_the_repair_is_the_one_the_other_method_gets():
+    """`repairs_for` is method-agnostic and this is what says so: ONE document
+    down both routes puts back the same two arms, primers included.
+
+    One document and not two alike, because the arm primers are designed at the
+    assembly block's own Tm -- two documents differing only in that block give
+    the same arm DNA off different primers, which would make this test pass for
+    the wrong reason or fail for an uninteresting one.
+    """
+    asked = dict(
+        genes=[{"locus_tag": "T_0001", "sgrna_count": 1}],
+        repair={"kind": "arms", "arm_length_bp": 150},
+    )
+    invivo = _invivo(**asked)
+    user = copy.deepcopy(invivo)
+    user["method"] = "gd-user"
+    user["target"]["plasmid_id"] = "pAC573"
+
+    genome = _repair_genome("T_0001")
+    user_plans, _ = plan_deletion(user, library=_user_library(), genome=genome)
+    invivo_plans, _ = deletion_specs(
+        invivo, library=VECTOR_LIBRARY, genome=genome
+    )
+
+    def arms(plan):
+        return [
+            (arm.name, str(arm.amplicon.seq), str(arm.forward.seq), str(arm.reverse.seq))
+            for arm in plan.repair.arms
+        ]
+
+    assert arms(user_plans[0]) == arms(invivo_plans[0])
+    assert [p.guide.spacer for p in user_plans] == [p.guide.spacer for p in invivo_plans]
+
+
+def test_the_product_rebuilds_the_linker_either_side_of_the_insert():
+    """The round trip. pFC334's two measured junctions are `GCTGAGGGTTTAAT`
+    into the insert and the insert into `ATTAAGACCTCAGC` -- the 26 nt linker
+    with its PacI site consumed -- and a 9 nt tail is what reproduces them. An
+    8 nt one leaves a base of the linker behind at each end.
+    """
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    product = str(plans[0].result.product.seq).upper()
+    # Read on a doubled sequence, because a circle has no first base and either
+    # junction may sit across the origin the record was written down from.
+    doubled = product + product
+
+    assert "GCTGAGGGTTTAAT" + "GCGTAAGCTCCC" in doubled
+    assert "GAGGAATCCGCTCTTGGCTC" + "ATTAAGACCTCAGC" in doubled
+    # The site itself is gone: closing the product consumed it, which is why
+    # pFC334 cannot be a recipient.
+    assert "TTAATTAA" not in doubled
+
+
+def test_the_arm_in_the_product_belongs_to_the_guide_in_front_of_it():
+    """THE INVARIANT, and the only check that catches an arm from another guide.
+
+    Six bases of the hammerhead are the reverse complement of the guide's own
+    first six -- Nodvig 2015's "6 bp inverted repeat of the 5'-end of the
+    protospacer, which needs to be present in the HH sequence, where it serves
+    to complete the HH cleavage site". Get it from a different guide and the
+    ribozyme does not cleave at this guide's 5' end, the plasmid still closes,
+    and nothing else in the output says so.
+    """
+    plans, _ = plan_deletion(
+        _user(
+            genes=[{"locus_tag": "T_0001", "sgrna_count": 3}],
+            repair={"kind": "none"},
+        ),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert len(plans) == 3
+    assert len({plan.guide.spacer for plan in plans}) == 3
+
+    for plan in plans:
+        product = str(plan.result.product.seq).upper()
+        doubled = product + product
+        assert doubled.count(HH_CORE) == 2, "one ribozyme, or the layout moved"
+        at = doubled.index(HH_CORE)
+        assert doubled[at - 6 : at] == _rc(plan.guide.spacer[:6])
+        assert doubled[at + len(HH_CORE) : at + len(HH_CORE) + 20] == plan.guide.spacer
+        # And none of it was read off the template, which carries pFC334's own
+        # arm and protospacer between the two inner footprints.
+        assert YA_GUIDE not in doubled
+        assert doubled[at - 6 : at] != YA_ARM
+
+
+def test_the_two_vector_facing_primers_are_bought_once_for_the_whole_run():
+    """Four oligos a guide, two of which touch no guide: the order sheet is two
+    universal rows over a pair per plasmid."""
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 2}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    sheet = deletion_primer_dataframe(plans)
+    assert len(sheet) == 6
+    universal = sheet[sheet["plasmids"] == 2]
+    assert set(universal["sequence(5'-3')"]) == {USER_VECTOR_FWD, USER_VECTOR_RV}
+    assert list(sheet["plasmids"]) == [2, 2, 1, 1, 1, 1]
+    # The uracil survives onto the sheet, because it is what gets ordered.
+    assert all("U" in oligo for oligo in sheet["sequence(5'-3')"])
+    # And the four per design are the four, named so a bench can tell them apart.
+    assert len(set(sheet["primer_name"])) == 6
+
+
+def test_each_designed_primer_is_the_published_one_with_its_own_guide_in_it():
+    """CSN414 and CSN416's shape, with the guide's bases where the paper puts
+    them: six in the 5' primer and all twenty in the 3' one."""
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    cassette = plans[0].result
+    spacer = plans[0].guide.spacer
+    assert str(cassette.up.reverse_primer.seq) == (
+        USER_ARM_HEAD + spacer[:6] + USER_ARM_FOOTPRINT
+    )
+    assert str(cassette.dw.forward_primer.seq) == (
+        USER_SPACER_HEAD + spacer + USER_SPACER_FOOTPRINT
+    )
+    assert str(cassette.up.forward_primer.seq) == USER_VECTOR_FWD
+    assert str(cassette.dw.reverse_primer.seq) == USER_VECTOR_RV
+    assert [str(primer.seq) for primer in cassette.primers] == [
+        USER_VECTOR_FWD,
+        USER_ARM_HEAD + spacer[:6] + USER_ARM_FOOTPRINT,
+        USER_SPACER_HEAD + spacer + USER_SPACER_FOOTPRINT,
+        USER_VECTOR_RV,
+    ]
+
+
+def test_the_three_overhangs_are_the_ones_the_enzymes_leave():
+    """`USER_enzyme` builds its Dseq without stating an ovhg and lets pydna
+    infer one. It infers correctly today; this is what says so the day the
+    inference moves, rather than the chemistry going quietly wrong."""
+    from teemi.design.cloning import USER_enzyme
+
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    cassette = plans[0].result
+    up, dw = USER_enzyme(cassette.up), USER_enzyme(cassette.dw)
+
+    # Against the vector: the complements of GGGTTTAAT and GGTCTTAAT.
+    assert up.seq.five_prime_end() == ("3'", "attaaaccc")
+    assert dw.seq.three_prime_end() == ("3'", "attaagacc")
+    # And between the two amplicons: the 8 nt inside the ribozyme, complementary.
+    assert up.seq.three_prime_end() == ("3'", "agtaagct")
+    assert dw.seq.five_prime_end() == ("3'", "agcttact")
+
+
+def test_a_document_that_has_not_picked_a_plasmid_yet_is_refused_by_field():
+    """FLOW's schema on `plasmid_id`: "Null is a real answer: the plasmid is
+    chosen late and a document may legitimately not carry one". So this is a
+    design in progress rather than a malformed document, and the answer names
+    the field the app can light up instead of a path into the body."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        plan_deletion(
+            _deletion(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+            library=_user_library(),
+            genome=_genome(("T_0001", CDS)),
+        )
+    assert refused.value.setting == "plasmid_id"
+    assert "gd-user" in str(refused.value)
+
+
+def test_the_cassette_is_not_built_around_a_guide_its_scaffold_cannot_serve():
+    """The 3' primer's footprint is 28 nt of the SpCas9 scaffold, so a Cas12a
+    spacer in front of it is a working Cas9 scaffold behind a guide that cannot
+    use it -- and the plasmid closes, because what closes is what was designed.
+    Every Cpf1 plasmid is refused one step earlier for want of a map today;
+    this is the refusal that outlives the day one of those maps lands."""
+    with pytest.raises(UnhonouredSetting) as refused:
+        plan_deletion(
+            _user(nuclease="Cpf1/Cas12a", genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+            library=_user_library(),
+            genome=_genome(("T_0001", CDS)),
+        )
+    assert refused.value.setting == "nuclease"
+    assert "Cpf1/Cas12a" in str(refused.value)
+
+
+def test_the_template_the_fragments_come_from_is_named_when_it_is_missing():
+    """Both fragments are amplified from pFC334, in the paper's own words, so
+    its absence is a missing part rather than a missing setting."""
+    with pytest.raises(UnknownPart) as missing:
+        plan_deletion(
+            _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+            library={"pAC573": _user_vector(FLANK)},
+            genome=_genome(("T_0001", CDS)),
+        )
+    assert missing.value.part_id == USER_TEMPLATE
+    assert "gd-user" in str(missing.value)
+
+
+def test_a_cloned_plasmid_carries_no_spec_and_says_so_by_being_empty():
+    """`gd-invivo` has junctions to plan and carries a DesignSpec; `gd-user`
+    clones at overhangs the enzyme fixes and has nothing for `plan` to decide.
+    An empty `spec` is that fact, not an oversight -- and `guide_dataframe`
+    still fills its `feasible` column, because a UserCassette answers it."""
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert plans[0].spec is None
+    assert isinstance(plans[0].result, UserCassette)
+    sheet = guide_dataframe(plans)
+    assert list(sheet["feasible"]) == [True]
+    assert list(sheet["spacer"]) == [plans[0].guide.spacer]
