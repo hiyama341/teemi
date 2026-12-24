@@ -251,7 +251,23 @@ def USER_enzyme(amplicon):
     -------
     Dseqrecord
         USER digested Dseqrecord with USER tails
+
+    Raises
+    ------
+    ValueError
+        If either primer carries no uracil. ``str.find`` answers -1 for a
+        primer without one, which slices from index 0 and hands back the
+        amplicon undigested, blunt and unflagged -- a wrong molecule that
+        reads as a right one, since nothing downstream can tell a blunt end
+        that was meant to be blunt from one that lost its overhang here.
     """
+    for primer in (amplicon.forward_primer, amplicon.reverse_primer):
+        if "U" not in str(primer.seq):
+            raise ValueError(
+                f"ERROR: primer {primer.name!r} carries no uracil, so USER has "
+                f"nothing to excise: {primer.seq}"
+            )
+
     fw_U_idx = amplicon.forward_primer.seq.find("U")
     rv_U_idx = amplicon.reverse_primer.seq.find("U")
 
