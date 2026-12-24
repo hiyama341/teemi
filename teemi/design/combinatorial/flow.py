@@ -190,15 +190,18 @@ VECTOR_BY_METHOD = {
     ),
 }
 
-#: Why the other two methods have no cassette, so the refusal can say which
-#: fact is missing rather than only that one is. Delete an entry the day its
-#: blocker clears -- each is a statement about FLOW's library, not about teemi.
+#: Why a method with no cassette has none, so the refusal can say which fact is
+#: missing rather than only that one is. Delete an entry the day its blocker
+#: clears -- each is a statement about FLOW's library, not about teemi.
+#:
+#: ``gd-user`` HAD A ROW HERE AND LOST IT, which is that instruction being
+#: followed. It gave the hammerhead's length as the blocker and the length was
+#: never the blocker: FLOW's RIBO_HH_NOD carries the whole 37 nt core, and
+#: :data:`USER_ARM_HEAD` writes the cassette down from S1 Table. What that
+#: method cannot state is the six bases computed from the guide, which is not a
+#: fact FLOW's library is missing, so :func:`_vector_for` says what it is in its
+#: own words instead.
 CASSETTE_BLOCKED_BY_METHOD = {
-    "gd-user": (
-        "the library's RIBO_HH_NOD is 25 nt of a hammerhead ribozyme that is "
-        "about 37, so the cassette cannot be written down from it; its "
-        "SCAF_SPCAS9 is 28 nt against the 76 nt SCAF_SPCAS9_FULL as well"
-    ),
     "gd-multiplex": (
         "the parts are all in the library -- REP_LBCAS12A, PRO_AFUM_U3, "
         "TER_AFUM_U3, TRNA_ANID_GLY -- but how many times the repeat and the "
@@ -1642,9 +1645,23 @@ def _vector_for(method: str) -> Tuple[str, ...]:
     The refusals are still phrased about the cassette, because that is what is
     missing: a method whose cassette cannot be written down has no vector to
     write down either, and naming the cassette says which fact is absent.
+
+    ``gd-user`` IS NOT MISSING A FACT, it is somebody else's work.
+    :func:`user_cassettes_for` designs it and :func:`plan_deletion` sends it
+    there, so only this planner cannot have it -- and a refusal saying no
+    cassette is declared would be true of this function and misleading about the
+    method. Naming the function that does design it is the useful answer.
     """
     if method in VECTOR_BY_METHOD:
         return VECTOR_BY_METHOD[method]
+    if method == "gd-user":
+        raise UnhonouredSetting(
+            "method",
+            "'gd-user' clones its cassette into a plasmid the user picks rather "
+            "than assembling it from fragments, so this planner has nothing to "
+            "resolve for it; user_cassettes_for designs it, and plan_deletion "
+            "is the door that knows both routes",
+        )
     raise UnhonouredSetting(
         "method",
         CASSETTE_BLOCKED_BY_METHOD.get(

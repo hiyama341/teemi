@@ -28,6 +28,7 @@ import teemi.design.combinatorial as cb
 from teemi.design.combinatorial.flow import (
     ADDGENE_BY_PLASMID,
     GUIDE_SLOT,
+    CASSETTE_BLOCKED_BY_METHOD,
     CASSETTE_BY_METHOD,
     TOPOLOGY_BY_METHOD,
     VECTOR_BY_METHOD,
@@ -1410,13 +1411,17 @@ def _invivo(**target) -> dict:
 @pytest.mark.parametrize(
     "method,names",
     [
-        ("gd-user", "RIBO_HH_NOD"),
         ("gd-multiplex", "REP_LBCAS12A"),
     ],
 )
 def test_a_method_with_no_cassette_says_which_fact_is_missing(method, names):
-    """Not merely that one is missing: gd-user's hammerhead is 25 nt of 37, and
-    gd-multiplex has every part and no declared order."""
+    """Not merely that one is missing: gd-multiplex has every part in the
+    library and no declared order for them.
+
+    gd-user was the second row here and is now a test of its own below. Its
+    reason was the hammerhead's length, which stopped being true when FLOW cut
+    the whole 37 nt core, and the method is designed rather than refused now.
+    """
     raw = _invivo(repair={"kind": "none"})
     raw["method"] = method
     with pytest.raises(UnhonouredSetting) as refused:
@@ -1425,12 +1430,37 @@ def test_a_method_with_no_cassette_says_which_fact_is_missing(method, names):
     assert names in str(refused.value)
 
 
+def test_the_planner_sends_the_cloned_method_to_the_function_that_designs_it():
+    """`deletion_specs` still cannot do gd-user, and that is a statement about
+    this function rather than about the method.
+
+    The useful fact is who does design it, so the refusal names
+    `user_cassettes_for`. "No cassette is declared for 'gd-user'" would be true
+    of the planner and would read as nothing being able to build the method.
+    """
+    raw = _invivo(repair={"kind": "none"})
+    raw["method"] = "gd-user"
+    with pytest.raises(UnhonouredSetting) as refused:
+        deletion_specs(raw, library=VECTOR_LIBRARY, genome=_repair_genome("T_0001"))
+    assert refused.value.setting == "method"
+    assert "user_cassettes_for" in str(refused.value)
+    # And not the blocker it used to carry, which the 37 nt core disproved.
+    assert "RIBO_HH_NOD" not in str(refused.value)
+    assert "gd-user" not in CASSETTE_BLOCKED_BY_METHOD
+
+
 def test_the_vector_is_fragments_where_the_cassette_is_parts():
     """Two declarations of two different things, for the one method that has both.
 
     CASSETTE_BY_METHOD mirrors FLOW's `Method.cassette` and says what the sgRNA
     cassette contains, which is what the app renders. VECTOR_BY_METHOD says what
     goes in the tube. Confusing them is what made this route linear for a fortnight.
+
+    gd-user is in NEITHER, and that is the design rather than a gap: six bases of
+    its hammerhead are the reverse complement of the guide's own first six, so no
+    list of part ids can write its cassette down, and its vector is whichever
+    plasmid the document names rather than a fixed row. `user_cassettes_for`
+    builds it from USER_ARM_HEAD and USER_SPACER_HEAD instead.
     """
     assert set(VECTOR_BY_METHOD) == set(CASSETTE_BY_METHOD) == {"gd-invivo"}
     vector = VECTOR_BY_METHOD["gd-invivo"]
