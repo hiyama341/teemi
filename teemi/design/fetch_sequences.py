@@ -164,9 +164,10 @@ def retrieve_sequences_from_PDB(query: list):
     for q in query:
         cID = q
 
-        baseUrl = "http://www.uniprot.org/uniprot/"
+        baseUrl = "https://rest.uniprot.org/uniprotkb/"
         currentUrl = baseUrl + cID + ".fasta"
-        response = r.post(currentUrl)
+        response = r.get(currentUrl, timeout=30)
+        response.raise_for_status()
         cData = "".join(response.text)
 
         Seq = StringIO(cData)

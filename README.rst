@@ -672,6 +672,12 @@ Use pip to install teemi from `PyPI <https://pypi.org/project/teemi/>`__.
 
     $ pip install teemi
 
+The Benchling helpers in ``teemi.legacy.lims`` need an optional extra:
+
+::
+
+    $ pip install 'teemi[benchling]'
+
 
 For development, clone the `GitHub repository <https://github.com/hiyama341/teemi/>`__
 and install `uv <https://docs.astral.sh/uv/getting-started/installation/>`__.
@@ -679,13 +685,14 @@ From the repository root:
 
 ::
 
-    $ uv sync --locked --extra dev
-    $ uv run --locked --extra dev pytest tests
+    $ uv sync --locked --extra dev --extra benchling
+    $ uv run --locked --extra dev --extra benchling pytest tests
 
 uv manages the local ``.venv`` and installs Teemi in editable mode using
 ``uv.lock``. Use ``uv run python`` to run Python in that environment. For a
-runtime-only installation, use ``uv sync --locked``. Optional documentation
-and LEARN dependencies are available with ``--extra docs`` and ``--extra learn``.
+runtime-only installation, use ``uv sync --locked``. Optional documentation,
+LEARN and Benchling dependencies are available with ``--extra docs``,
+``--extra learn`` and ``--extra benchling``.
 
 Dependencies are declared in ``pyproject.toml``. Use ``uv add <package>`` to add a
 runtime dependency, or ``uv add --optional dev <package>`` for a development tool.

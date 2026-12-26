@@ -31,9 +31,7 @@ dependencies = [
     "numpy>=2.2.6",
     "biopython>=1.87",
     "dnachisel>=3.2.16",
-    "benchlingapi>=2.1.12",
     "openpyxl>=3.1.0",
-    "python-dotenv>=1.2.2",
     "requests>=2.32.0",
     "matplotlib>=3.10.9",
     "seaborn>=0.13.2",
@@ -41,8 +39,6 @@ dependencies = [
     # Combinatorial specs use pydantic v2; primer3 is used for secondary structure.
     "pydantic>=2.14.1",
     "primer3-py>=2.3.1",
-    # benchlingapi imports distutils, removed from Python in 3.12.
-    "setuptools>=83; python_version >= '3.12'",
 ]
 
 [project.optional-dependencies]
@@ -53,6 +49,14 @@ dev = [
     "pytest-cov>=7.1.0",
 ]
 docs = ["sphinx", "pydata-sphinx-theme", "myst-parser"]
+# Only needed for teemi.legacy.lims.benchling_api. benchlingapi is
+# unmaintained, so it is not installed unless asked for.
+benchling = [
+    "benchlingapi>=2.1.12",
+    "python-dotenv>=1.2.2",
+    # benchlingapi imports distutils, removed from Python in 3.12.
+    "setuptools>=83; python_version >= '3.12'",
+]
 # Only needed for the LEARN notebooks; H2O requires a JVM-backed server.
 learn = ["h2o>=3.38"]
 

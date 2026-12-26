@@ -147,18 +147,21 @@ def test_retrieve_sequences_from_PDB(monkeypatch):
         def __init__(self, text):
             self.text = text
 
-    def fake_post(url):
+        def raise_for_status(self):
+            pass
+
+    def fake_get(url, timeout):
         requested_urls.append(url)
         accession = url.rsplit('/', 1)[-1].replace('.fasta', '')
         return _FakeResponse(fasta[accession])
 
-    monkeypatch.setattr(fetch_sequences.r, 'post', fake_post)
+    monkeypatch.setattr(fetch_sequences.r, 'get', fake_get)
 
     sequences = retrieve_sequences_from_PDB(['Q1PQK4', 'Q05001'])
 
     assert requested_urls == [
-        'http://www.uniprot.org/uniprot/Q1PQK4.fasta',
-        'http://www.uniprot.org/uniprot/Q05001.fasta',
+        'https://rest.uniprot.org/uniprotkb/Q1PQK4.fasta',
+        'https://rest.uniprot.org/uniprotkb/Q05001.fasta',
     ]
     assert len(sequences) == 2
     assert str(sequences[0][0].seq) == 'MQSTTSVKLS'
