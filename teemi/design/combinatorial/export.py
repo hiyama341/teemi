@@ -93,8 +93,22 @@ def write_genbank_files(
 def write_assembly_figures(
     designs: Iterable[VariantPlan], out_dir: Union[str, Path]
 ) -> Tuple[Path, ...]:
-    """Write pydna's own assembly figure per design, one text file each."""
-    plans = [design for design in designs if design.construct is not None]
+    """Write pydna's own assembly figure per design, one text file each.
+
+    ONLY A RECORD THAT CAME OUT OF AN ASSEMBLY HAS ONE.  ``Dseqrecord.figure``
+    reads it off ``self.source`` -- the ``Assembly`` or ``PCRSource`` that made
+    the record -- and falls back to printing the whole sequence when there is
+    none, which is not an assembly figure and is not what anything reading
+    these files is looking for: 23,710 characters of it for one cloned 11.8 kb
+    plasmid.  A construct ligated rather than assembled has no source, so it is
+    skipped, and the returned paths say which exist rather than a count having
+    to be trusted.
+    """
+    plans = [
+        design
+        for design in designs
+        if design.construct is not None and design.construct.source is not None
+    ]
     names = {design.id: f"{design.label}_{design.id}" for design in plans}
     stems = _stems(list(names.values()), ".txt")
     written: List[Path] = []
@@ -616,23 +630,34 @@ def write_bundle(
             # from the map rather than the whole shelf.
             omit += (f"{BUNDLE_PATHS['primers']}/{name}",)
 
-    (root / BUNDLE_PATHS["layout"]).write_text(
-        bundle_layout(written, omit=omit + omit_fragments)
-    )
-
     designs = list(result.designs)
     constructs = root / BUNDLE_PATHS["constructs"]
     _frame(result, "overview").to_csv(constructs / "constructs.csv", index=False)
     write_genbank_files(designs, constructs)
     (constructs / ALL_CONSTRUCTS).write_text(constructs_genbank(designs))
     figures = write_assembly_figures(designs, constructs)
-    # A blank line and a rule between figures, or they run into each other.
-    joined = ("\n" + "-" * 72 + "\n\n").join(
-        path.read_text().rstrip() + "\n" for path in figures
+    # NOT WRITTEN WHEN NOTHING HAS A FIGURE, on the fragment sheet's reasoning
+    # above: a construct ligated at fixed overhangs was never assembled from
+    # fragments, so an empty file under "every assembly figure" reads as "none
+    # of these assembled" where "nothing of this kind at all" is the fact.  The
+    # line comes out of the map with it.
+    omit_figures: Tuple[str, ...] = ()
+    if figures:
+        # A blank line and a rule between figures, or they run into each other.
+        joined = ("\n" + "-" * 72 + "\n\n").join(
+            path.read_text().rstrip() + "\n" for path in figures
+        )
+        (constructs / "assemblies.txt").write_text(joined + "\n" if joined else "")
+        for path in figures:
+            path.unlink()
+    else:
+        omit_figures = (f"{BUNDLE_PATHS['constructs']}/assemblies.txt",)
+
+    # LAST, because what the map may name is only settled once every
+    # conditional entry has been written or left out.
+    (root / BUNDLE_PATHS["layout"]).write_text(
+        bundle_layout(written, omit=omit + omit_fragments + omit_figures)
     )
-    (constructs / "assemblies.txt").write_text(joined + "\n" if joined else "")
-    for path in figures:
-        path.unlink()
 
     (root / BUNDLE_PATHS["summary"]).write_text(
         build_summary(result, part_info, run=run, scale=scale)
@@ -801,7 +826,10 @@ def build_summary(
     that what this page says about scales and what the sheet's own column holds
     cannot disagree.  It is read, not re-decided.
     """
-    if result.spec is None:
+    # The same two states :meth:`DesignResult.summary` separates, separated the
+    # same way: no spec AND no variants is a pipeline that stopped, and the
+    # diagnostics are the page.
+    if result.spec is None and not result.variants:
         return "no design: " + "; ".join(d.message for d in result.diagnostics) + "\n"
 
     payload = result.to_dict()
@@ -814,10 +842,15 @@ def build_summary(
     blocking = [d for d in result.diagnostics if d.severity in ("error", "critical")]
     unverified = [v for v in result.variants if not v.verification.ok]
 
-    lines = [
-        result.spec.design.name,
-        "=" * len(result.spec.design.name),
-    ]
+    # NO HEADING WITHOUT A SPEC: the name on it is the spec's, a result built
+    # outside :func:`plan` was never given one, and ``run`` is the caller's to
+    # name key by key, so there is nothing here to call it.  ``result.summary()``
+    # below opens with what the thing is instead.
+    lines = (
+        []
+        if result.spec is None
+        else [result.spec.design.name, "=" * len(result.spec.design.name)]
+    )
     built_at = (run or {}).get("built_at")
     if built_at:
         lines.append(f"built {built_at}")
@@ -827,8 +860,16 @@ def build_summary(
         "",
         "WHAT TO ORDER",
         f"  {len(primers)} distinct oligos, "
-        f"{sum(p['length_nt'] for p in primers)} bases, "
-        f"{result.price:.0f} {result.spec.objective.currency}",
+        f"{sum(p['length_nt'] for p in primers)} bases"
+        # No ``Objective``, so no price per base and no currency to quote one
+        # in.  The bases are what a quote is asked for with and they are here;
+        # a figure would be an oligo price nobody set, which is the same error
+        # a synthetic fragment is kept out of the oligo table to avoid.
+        + (
+            ""
+            if result.spec is None
+            else f", {result.price:.0f} {result.spec.objective.currency}"
+        ),
     ]
     if primers:
         plates = idt.plate_count(len(primers))

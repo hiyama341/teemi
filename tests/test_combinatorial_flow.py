@@ -2143,12 +2143,13 @@ def test_a_gd_user_document_designs_instead_of_being_refused():
 
     assert len(plans) == 2
     assert all(plan.result.feasible for plan in plans)
-    assert all(plan.result.product.circular for plan in plans)
+    assert all(plan.cassette.feasible for plan in plans)
+    assert all(plan.cassette.product.circular for plan in plans)
     # TWO MOLECULES, ONE BACKBONE, ONE REPAIR. More guides is more plasmids,
     # and a plasmid_id is what the user picked once for the document.
-    assert len({plan.result.plasmid_id for plan in plans}) == 1
+    assert len({plan.cassette.plasmid_id for plan in plans}) == 1
     assert len({id(plan.repair) for plan in plans}) == 1
-    assert len({str(plan.result.product.seq) for plan in plans}) == 2
+    assert len({str(plan.cassette.product.seq) for plan in plans}) == 2
     assert plans[0].repair.kind == "arms"
     assert any("Nt.BbvCI" in note for note in notes)
 
@@ -2198,7 +2199,7 @@ def test_the_product_rebuilds_the_linker_either_side_of_the_insert():
         library=_user_library(),
         genome=_genome(("T_0001", CDS)),
     )
-    product = str(plans[0].result.product.seq).upper()
+    product = str(plans[0].cassette.product.seq).upper()
     # Read on a doubled sequence, because a circle has no first base and either
     # junction may sit across the origin the record was written down from.
     doubled = product + product
@@ -2232,7 +2233,7 @@ def test_the_arm_in_the_product_belongs_to_the_guide_in_front_of_it():
     assert len({plan.guide.spacer for plan in plans}) == 3
 
     for plan in plans:
-        product = str(plan.result.product.seq).upper()
+        product = str(plan.cassette.product.seq).upper()
         doubled = product + product
         assert doubled.count(HH_CORE) == 2, "one ribozyme, or the layout moved"
         at = doubled.index(HH_CORE)
@@ -2271,7 +2272,7 @@ def test_each_designed_primer_is_the_published_one_with_its_own_guide_in_it():
         library=_user_library(),
         genome=_genome(("T_0001", CDS)),
     )
-    cassette = plans[0].result
+    cassette = plans[0].cassette
     spacer = plans[0].guide.spacer
     assert str(cassette.up.reverse_primer.seq) == (
         USER_ARM_HEAD + spacer[:6] + USER_ARM_FOOTPRINT
@@ -2300,7 +2301,7 @@ def test_the_three_overhangs_are_the_ones_the_enzymes_leave():
         library=_user_library(),
         genome=_genome(("T_0001", CDS)),
     )
-    cassette = plans[0].result
+    cassette = plans[0].cassette
     up, dw = USER_enzyme(cassette.up), USER_enzyme(cassette.dw)
 
     # Against the vector: the complements of GGGTTTAAT and GGTCTTAAT.
@@ -2380,15 +2381,183 @@ def test_the_template_the_fragments_come_from_is_named_when_it_is_missing():
 def test_a_cloned_plasmid_carries_no_spec_and_says_so_by_being_empty():
     """`gd-invivo` has junctions to plan and carries a DesignSpec; `gd-user`
     clones at overhangs the enzyme fixes and has nothing for `plan` to decide.
-    An empty `spec` is that fact, not an oversight -- and `guide_dataframe`
-    still fills its `feasible` column, because a UserCassette answers it."""
+    An empty `spec` is that fact, not an oversight, and so are the other three
+    fields a planner fills by searching -- and `guide_dataframe` still fills
+    its `feasible` column, because the result in `result` answers it.
+
+    THE MOLECULES ARE IN `cassette` AND THE PAPERWORK IN `result`. A backend
+    asks a result for `to_dict`, `designs`, `summary` and `spec`, so `result`
+    carries the class that has them; the UserCassette the measurements were
+    taken on is beside it, and is not a DesignResult and does not imitate one.
+    """
     plans, _ = plan_deletion(
         _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
         library=_user_library(),
         genome=_genome(("T_0001", CDS)),
     )
     assert plans[0].spec is None
-    assert isinstance(plans[0].result, UserCassette)
+    assert isinstance(plans[0].cassette, UserCassette)
+    result = plans[0].result
+    assert not isinstance(result, UserCassette)
+    assert result.spec is None
+    assert (result.footprints, result.junctions, result.diagnostics) == ((), (), ())
+    assert result.ordered == ()
     sheet = guide_dataframe(plans)
     assert list(sheet["feasible"]) == [True]
     assert list(sheet["spacer"]) == [plans[0].guide.spacer]
+
+
+def test_the_cloned_result_measures_its_oligos_and_searches_for_nothing():
+    """Every number on a `gd-user` row is read off a sequence, and the four
+    fields a planner fills by searching are empty.
+
+    The annealing temperature is the one a bench sets, so it has to come from
+    the FOOTPRINTS and not from the tailed oligos, which run 13 to 17 C hotter
+    -- `worklist_by_ta.csv` is the file somebody follows. The footprints
+    themselves were not chosen: each is where that oligo anneals on pFC334.
+    """
+    from teemi.design.combinatorial.design import oligo_structures
+    from teemi.design.combinatorial.tm import CONDITIONS, local_ta
+
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    result = plans[0].result
+    by_sequence = {primer.sequence: primer for primer in result.primers}
+    assert len(by_sequence) == 4
+
+    # The footprint of each: the 20 nt 3' of the uracil for the two universal
+    # oligos, and the named constant for the two that carry the guide, whose
+    # uracil sits inside the head and would cut them in the wrong place.
+    cassette = plans[0].cassette
+    spacer = plans[0].guide.spacer
+    assert {primer.sequence: primer.footprint for primer in result.primers} == {
+        USER_VECTOR_FWD: "GCGTAAGCTCCCTAATTGGC",
+        USER_VECTOR_RV: "GAGCCAAGAGCGGATTCCTC",
+        USER_ARM_HEAD + spacer[:6] + USER_ARM_FOOTPRINT: USER_ARM_FOOTPRINT,
+        USER_SPACER_HEAD + spacer + USER_SPACER_FOOTPRINT: USER_SPACER_FOOTPRINT,
+    }
+    # Each footprint is really the molecule's own 3' end, which is what makes it
+    # the annealing region rather than a label.
+    for primer in result.primers:
+        assert primer.sequence.endswith(primer.footprint)
+        assert "U" in primer.sequence, "the uracil is what gets ordered"
+        assert "U" not in primer.footprint
+
+    # Ta off the FOOTPRINT pair, and the tailed oligos' own Tm never what it
+    # was taken from: the tails add 9 to 33 nt and run the oligo hotter.
+    by_id = {primer.id: primer for primer in result.primers}
+    for pcr in result.pcrs:
+        forward, reverse = by_id[pcr.forward_id], by_id[pcr.reverse_id]
+        assert pcr.temperatures.ta_from_footprints == local_ta(
+            forward.footprint, reverse.footprint
+        )
+        assert pcr.temperatures.footprint_tm_forward.celsius < (
+            pcr.temperatures.oligo_tm_forward.celsius
+        )
+        assert pcr.footprint_len_forward == len(forward.footprint)
+        assert pcr.primer_len_forward == len(forward.sequence)
+
+    # PRIMER3 CANNOT READ A URACIL: it answers for `...AAU...` exactly as it
+    # answers for `...AAN...`, a structure for a molecule with a hole in it. So
+    # the structures are the thymine-written molecule's, which is the one that
+    # anneals, and NOT the uracil-written one primer3 would misread.
+    fwd = by_sequence[USER_VECTOR_FWD]
+    assert fwd.structures == oligo_structures(
+        USER_VECTOR_FWD.replace("U", "T"), CONDITIONS
+    )
+    assert fwd.structures != oligo_structures(USER_VECTOR_FWD, CONDITIONS)
+
+    # Nothing was searched, tuned or scored, and the emptiness says so.
+    assert (result.spec, result.footprints, result.junctions) == (None, (), ())
+    assert result.ordered == result.diagnostics == ()
+    assert all(primer.violations == () for primer in result.primers)
+    assert all(pcr.violations == () for pcr in result.pcrs)
+    assert not result.summary().startswith("no design")
+    assert len(cassette.primers) == 4
+
+
+def test_the_closed_plasmid_is_checked_against_the_pieces_it_was_made_of():
+    """`looped` refuses a join that does not fit, so what is left to check is
+    that nothing was lost or doubled in the joins it accepted.
+
+    Three molecules of known length at three overhangs of known length come to
+    one number; the product measures another. The two agreeing is the only
+    expectation on this route that is not read off the product itself, which is
+    why `expected_bp` is arithmetic on the pieces and not a copy of
+    `observed_bp`.
+    """
+    from teemi.design.cloning import USER_enzyme
+
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    cassette = plans[0].cassette
+    nicked = nicked_vector_for("pAC573", library=_user_library())
+    up, dw = USER_enzyme(cassette.up), USER_enzyme(cassette.dw)
+
+    (variant,) = plans[0].result.variants
+    # 9, 8 and 9: the two Nt.BbvCI overhangs and the one inside the ribozyme.
+    assert variant.verification.expected_bp == (
+        len(nicked) + len(up) + len(dw) - (9 + 8 + 9)
+    )
+    assert variant.verification.observed_bp == len(cassette.product)
+    assert variant.verification.verdict == "verified"
+    assert variant.verification.n_products == 1
+    assert variant.length_bp == len(cassette.product)
+    # The construct is kept, which is what makes a build writable: `designs`
+    # returns only the variants whose construct is there.
+    assert len(plans[0].result.designs) == 1
+    assert variant.construct is cassette.product
+
+
+def test_a_cloned_build_writes_the_whole_folder_and_promises_no_spec(tmp_path):
+    """The deliverable. `write_bundle` is written against a planned result, and
+    this is what says a cloned one comes out of it whole.
+
+    `07_spec.json` is absent because there is no spec, which is the same thing
+    `test_a_bundle_without_a_spec_does_not_promise_one` pins for a refused
+    design. What is NOT the same is the summary: that one stopped before
+    anything existed and its page says so, while this one closed and verified,
+    so "no design" would be false on it.
+    """
+    from teemi.design.combinatorial.export import BUNDLE_PATHS, write_bundle
+
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    folder = write_bundle(plans[0].result, tmp_path / "build")
+
+    assert not (folder / BUNDLE_PATHS["spec"]).exists()
+    summary = (folder / BUNDLE_PATHS["summary"]).read_text()
+    assert not summary.startswith("no design")
+    assert "4 distinct oligos" in summary
+    # No `Objective`, so the bases are given and no price is: a figure would be
+    # an oligo price nobody set.
+    assert "bases\n" in summary and "DKK" not in summary
+
+    primers = (folder / BUNDLE_PATHS["primers"] / "primers.csv").read_text()
+    assert primers.count("\n") == 5, "a header and the four oligos"
+    # The file a bench follows, with the temperature it is followed at.
+    worklist = (folder / BUNDLE_PATHS["pcrs"] / "worklist_by_ta.csv").read_text()
+    assert worklist.count("\n") == 3
+    assert "primer specific" not in worklist
+    # NO ASSEMBLY FIGURE, because there was no assembly: pydna reads the figure
+    # off the source that made the record and a ligation leaves none, so the
+    # file is absent and the map does not name it.
+    assert [
+        path.name for path in sorted((folder / BUNDLE_PATHS["constructs"]).iterdir())
+    ] == ["00_all_constructs.gb", "c001_T_0001_1.gb", "constructs.csv"]
+    assert "assemblies.txt" not in (folder / BUNDLE_PATHS["layout"]).read_text()
+    # The construct table is NOT empty beside the map it describes: the four
+    # columns that are the variant's own survive without a spec to head the
+    # per-position ones.
+    constructs = (folder / BUNDLE_PATHS["constructs"] / "constructs.csv").read_text()
+    assert constructs.splitlines()[0] == "construct,variant_id,length_bp,assembly"
+    assert constructs.splitlines()[1].startswith("c001,T_0001_1,937,verified")

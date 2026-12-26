@@ -625,12 +625,44 @@ class DesignResult:
             raise InfeasibleDesignError(self.errors)
 
     def summary(self) -> str:
-        if self.spec is None:
-            return "no design: " + "; ".join(d.message for d in self.diagnostics)
-        design = self.spec.design
         verdicts = Counter(v.verification.verdict for v in self.variants)
         severities = Counter(d.severity for d in self.diagnostics)
         longest = max((len(p.sequence) for p in self.primers), default=0)
+        # NO SPEC IS TWO STATES, and only one of them is "no design".  An
+        # unparseable spec or an unreadable part stopped the pipeline before
+        # anything existed, and the diagnostics are the whole answer.  A result
+        # assembled outside :func:`plan` -- cloned at overhangs an enzyme
+        # fixes, where there was nothing to spec -- has molecules behind it and
+        # no plan, and ``variants`` is what tells the two apart.  Without this
+        # the page a cloned build opens with said "no design:" and then
+        # nothing, of a design that had closed and verified.
+        if self.spec is None and not self.variants:
+            return "no design: " + "; ".join(d.message for d in self.diagnostics)
+        if self.spec is None:
+            return "\n".join(
+                (
+                    "cloned at fixed overhangs, not planned: "
+                    + ("feasible" if self.feasible else "INFEASIBLE"),
+                    f"  {len(self.variants)} variants, {len(self.primers)} "
+                    f"primers (longest {longest} nt), {len(self.pcrs)} PCRs",
+                    # Said rather than zeroed: 0 junctions reads as a count of
+                    # seams that were scored, and nothing here was.
+                    "  nothing was searched, tuned or scored, so there are no "
+                    "footprints, no junctions and no price per base",
+                    "  assembly: "
+                    + ", ".join(
+                        f"{n} {verdict}" for verdict, n in sorted(verdicts.items())
+                    ),
+                    "  diagnostics: "
+                    + (
+                        ", ".join(
+                            f"{n} {sev}" for sev, n in sorted(severities.items())
+                        )
+                        or "none"
+                    ),
+                )
+            )
+        design = self.spec.design
         return "\n".join(
             (
                 f"{design.name} [{design.topology}] "
@@ -1642,10 +1674,15 @@ def variant_overview_dataframe(result: DesignResult) -> pd.DataFrame:
 
     The column headings come from the spec, so a renamed position renames the
     column and nothing has to be kept in step by hand.
+
+    WITHOUT A SPEC IT IS THE FOUR FIXED COLUMNS, because those four are
+    properties of the variant and not of the plan behind it: a construct built
+    outside :func:`plan` still has a label, an id, a length and a verdict, and
+    only the choices have nowhere to go -- there are no positions to head them
+    with.  Returning nothing at all left ``constructs.csv`` empty beside the
+    annotated map of the construct it was supposed to describe.
     """
-    if result.spec is None:
-        return pd.DataFrame()
-    headings = _overview_headings(result.spec)
+    headings = {} if result.spec is None else _overview_headings(result.spec)
     return pd.DataFrame(
         [
             {

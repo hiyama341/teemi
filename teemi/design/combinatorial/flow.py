@@ -778,9 +778,17 @@ class DeletionPlan(NamedTuple):
     rather than an omission: ``gd-invivo`` assembles a plasmid out of fragments
     and so has junctions to plan, while ``gd-user`` clones two amplicons into a
     deposited vector at overhangs the enzyme fixes. There is nothing for
-    ``plan`` to decide, so there is no :class:`DesignSpec` to carry, and its
-    ``result`` is a :class:`UserCassette` where the other method's is a
-    ``DesignResult``.
+    ``plan`` to decide, so there is no :class:`DesignSpec` to carry.
+
+    ``result`` IS A ``DesignResult`` ON BOTH METHODS, because that is what a
+    backend serves: the order sheet, the reactions, the construct and the
+    tables built from them. On ``gd-user`` it is assembled by
+    :func:`_user_result` out of measurements rather than returned by ``plan``,
+    and the fields ``plan`` fills by searching are empty in it -- see there for
+    which and why. ``cassette`` is the molecules those measurements were taken
+    on, kept beside the paperwork rather than behind it: the two amplicons as
+    pydna built them and the plasmid they closed into, which no
+    ``DesignResult`` field holds.
     """
 
     locus_tag: str
@@ -789,18 +797,21 @@ class DeletionPlan(NamedTuple):
     repair: Optional[RepairTemplate] = None
     checking: Optional[CheckingPair] = None
     result: Optional[Any] = None
+    cassette: Optional["UserCassette"] = None
 
 
 class UserCassette(NamedTuple):
     """One guide's RGR cassette, built and closed in its chosen plasmid.
 
-    What ``gd-user`` puts in :attr:`DeletionPlan.result`, where ``gd-invivo``
-    puts a ``DesignResult``. IT IS NOT ONE AND DOES NOT IMITATE ONE. A
-    ``DesignResult`` is what ``plan`` returns once it has searched footprints,
-    tuned overhangs and scored junctions; every oligo here is transcribed from
-    Nodvig 2015 S1 Table with 6 or 20 bases of the guide spliced into the middle,
-    so there is nothing to score and a result shaped like a planned one would be
-    claiming diagnostics nobody computed.
+    What ``gd-user`` puts in :attr:`DeletionPlan.cassette`. IT IS NOT A
+    ``DesignResult`` AND DOES NOT IMITATE ONE. A ``DesignResult`` is what
+    ``plan`` returns once it has searched footprints, tuned overhangs and
+    scored junctions; every oligo here is transcribed from Nodvig 2015 S1 Table
+    with 6 or 20 bases of the guide spliced into the middle, so there is
+    nothing to score and a result shaped like a planned one would be claiming
+    diagnostics nobody computed. :func:`_user_result` therefore builds the
+    result this one goes beside with every searched field left empty, rather
+    than this class growing the members a backend asks a result for.
 
     ``up`` is the PgpdA-side amplicon and ``dw`` the sgRNA-side one, each
     carrying the two primers that made it, and ``product`` is the closed
@@ -1974,6 +1985,240 @@ def _user_cassette(guide: Guide, number: int, plasmid_id: str, nicked, template)
     return UserCassette(plasmid_id=plasmid_id, up=up, dw=dw, product=product)
 
 
+def _user_result(cassette: UserCassette, nicked, *, name: str, offline: bool):
+    """One cassette as the ``DesignResult`` a backend serves: measured, not scored.
+
+    ``gd-invivo`` hands its caller what ``plan`` returned, so this hands it the
+    same class and one route reads both -- a cloned plasmid that cannot be put
+    on a wire or into a build folder is a design nobody can order.
+
+    WHAT IS EMPTY IN IT IS THE STATEMENT, and the four empty fields are the
+    four things nobody did here. ``spec`` is what ``plan`` was asked for;
+    ``footprints`` is a search for an annealing region; ``junctions`` is a
+    sweep of splits scored against bounds; ``ordered`` is dsDNA to have
+    synthesised. The overhangs are Nt.BbvCI's and the USER junction's, the
+    oligos are Nodvig 2015 S1 Table's, and nothing in either was chosen, so a
+    number in any of those fields would be a diagnostic nobody computed. See
+    :class:`UserCassette`, which is why this is built beside that class rather
+    than inside it.
+
+    WHAT IS FILLED IS MEASURED. A melting temperature is a property of a
+    sequence whatever picked the sequence, and ``worklist_by_ta.csv`` has no
+    annealing temperature without one, so the four oligos and the two reactions
+    go through the same :mod:`.tm` and :mod:`.design` helpers ``plan`` calls, at
+    the same conditions. The footprints are not a choice either: each is where
+    that oligo anneals on :data:`USER_TEMPLATE` and is a constant of this
+    module.
+
+    PRIMER3 CANNOT READ A URACIL. primer3 2.4.0 answers ``...TTAAU...`` exactly
+    as it answers ``...TTAAN...`` -- a structure for a molecule with a hole in
+    it rather than for the one that gets ordered -- while pydna's Tm already
+    answers the same for U as for T. So every engine here is handed the oligo
+    with its uracil written as the thymine 2'-deoxyuridine is an analogue of,
+    which is what makes the two engines describe one molecule;
+    :func:`user_cassettes_for` says so in a note, and the ``sequence`` on every
+    row is still the oligo as ordered, uracil included.
+
+    ``feasible`` IS NOT A SECOND OPINION. ``DesignResult.feasible`` is "no
+    blocking diagnostic", which with nothing scored would read True whatever
+    the molecule did -- so the measurement is carried by the variant's
+    :class:`~teemi.design.combinatorial.simulate.Verification` instead, and a
+    product whose length the three pieces do not account for raises a
+    diagnostic that makes ``feasible`` False. :attr:`UserCassette.feasible`
+    reads the topology and agrees in practice, because ``looped`` raises rather
+    than handing back an open molecule.
+    """
+    from pydna.dseqrecord import Dseqrecord
+
+    from teemi.design.cloning import USER_enzyme
+    from teemi.design.combinatorial.design import (
+        Diagnostic,
+        _pair_structures,
+        oligo_structures,
+    )
+    from teemi.design.combinatorial.report import (
+        DesignResult,
+        PcrRecord,
+        PrimerRecord,
+        VariantPlan,
+    )
+    from teemi.design.combinatorial.simulate import Verification
+    from teemi.design.combinatorial.tm import (
+        CONDITIONS,
+        PcrOligos,
+        neb_pair_temperatures,
+    )
+
+    # part_id, direction, the oligo, and where it anneals on pFC334. The two
+    # universal oligos are a 9 nt uracil tail on a 20 nt footprint, so theirs is
+    # whatever lies 3' of the uracil; the other two carry the guide between head
+    # and footprint and their uracil sits inside the head, so the same rule
+    # would cut them in the wrong place and theirs is the named constant.
+    # ``part_id`` is what `_user_primer_rows` already calls the two amplicons.
+    oligos = (
+        (
+            "PgpdA side",
+            "forward",
+            cassette.up.forward_primer,
+            USER_VECTOR_FWD.partition("U")[2],
+        ),
+        ("PgpdA side", "reverse", cassette.up.reverse_primer, USER_ARM_FOOTPRINT),
+        ("sgRNA side", "forward", cassette.dw.forward_primer, USER_SPACER_FOOTPRINT),
+        (
+            "sgRNA side",
+            "reverse",
+            cassette.dw.reverse_primer,
+            USER_VECTOR_RV.partition("U")[2],
+        ),
+    )
+    # Handed to an engine and nowhere else; see the uracil paragraph above.
+    as_dna = {
+        str(primer.seq): str(primer.seq).replace("U", "T") for _, _, primer, _ in oligos
+    }
+    sides = (oligos[:2], oligos[2:])
+    amplicons = (cassette.up, cassette.dw)
+    reactions = tuple(
+        PcrOligos(
+            part_id=part_id,
+            forward_oligo=as_dna[str(forward.seq)],
+            reverse_oligo=as_dna[str(reverse.seq)],
+            forward_footprint=forward_footprint,
+            reverse_footprint=reverse_footprint,
+        )
+        for (
+            (part_id, _, forward, forward_footprint),
+            (_, _, reverse, reverse_footprint),
+        ) in sides
+    )
+    temperatures, unreachable = neb_pair_temperatures(
+        reactions, offline=offline, conditions=CONDITIONS
+    )
+
+    primers = []
+    pcrs = []
+    for reaction, (forward, reverse), amplicon in zip(reactions, sides, amplicons):
+        temps = temperatures[reaction]
+        for (part_id, direction, primer, footprint), footprint_tm, oligo_tm in (
+            (forward, temps.footprint_tm_forward, temps.oligo_tm_forward),
+            (reverse, temps.footprint_tm_reverse, temps.oligo_tm_reverse),
+        ):
+            sequence = str(primer.seq)
+            primers.append(
+                PrimerRecord(
+                    id=primer.name,
+                    part_id=part_id,
+                    direction=direction,
+                    sequence=sequence,
+                    footprint=footprint,
+                    footprint_tm=footprint_tm,
+                    oligo_tm=oligo_tm,
+                    structures=oligo_structures(as_dna[sequence], CONDITIONS),
+                    # No spec, so no `Constraints` and no bounds: an empty
+                    # `violations` says nothing was scored, where a tuple scored
+                    # against teemi's defaults would say bounds were applied
+                    # that nobody on this route chose.
+                    violations=(),
+                    # No `Objective`, so no price per base. The row's cost is
+                    # the absence of one rather than zero DKK, which is why
+                    # `build_summary` prints the bases and not the figure.
+                    price=0.0,
+                    number=len(primers) + 1,
+                    uses=(primer.name,),
+                    part_ids=(part_id,),
+                    anneal_ta=temps.ta_from_footprints.celsius,
+                )
+            )
+        pcrs.append(
+            PcrRecord(
+                part_id=reaction.part_id,
+                forward_id=primers[-2].id,
+                reverse_id=primers[-1].id,
+                forward_label=primers[-2].label,
+                reverse_label=primers[-1].label,
+                # What comes out of the tube, before USER touches it.
+                amplicon_bp=len(amplicon),
+                temperatures=temps,
+                structures=_pair_structures(
+                    reaction.forward_oligo, reaction.reverse_oligo, CONDITIONS
+                ),
+                violations=(),
+                homodimer_dg_worst=min(
+                    primers[-2].structures.homodimer_dg,
+                    primers[-1].structures.homodimer_dg,
+                ),
+                hairpin_folded_at_ta=max(
+                    record.structures.folded_at(temps.ta_from_footprints.celsius)
+                    for record in primers[-2:]
+                ),
+                hairpin_3prime_paired=any(
+                    record.structures.hairpin_3prime_paired for record in primers[-2:]
+                ),
+                footprint_len_forward=len(reaction.forward_footprint),
+                footprint_len_reverse=len(reaction.reverse_footprint),
+                primer_len_forward=len(reaction.forward_oligo),
+                primer_len_reverse=len(reaction.reverse_oligo),
+            )
+        )
+
+    # THE CHECK IS ARITHMETIC ON THE PIECES, which is the only expectation this
+    # route has that is not read off the product itself: three molecules of
+    # known length joined at three overhangs of known length come to one
+    # number, and the closed plasmid measures another. `looped` has already
+    # refused every join that does not fit, so this is what is left to check --
+    # that nothing was lost or doubled in the ones it accepted.
+    pieces = (Dseqrecord(nicked), USER_enzyme(cassette.up), USER_enzyme(cassette.dw))
+    overhangs = tuple(len(piece.seq.three_prime_end()[1]) for piece in pieces)
+    expected = sum(len(piece) for piece in pieces) - sum(overhangs)
+    observed = len(cassette.product)
+    verification = Verification(
+        verdict="verified" if observed == expected else "mismatch",
+        message=(
+            f"{name}: the nicked {cassette.plasmid_id} and the two USER-digested "
+            f"amplicons are {', '.join(str(len(p)) for p in pieces)} bp joined at "
+            f"{', '.join(str(n) for n in overhangs)} nt of overhang, so {expected} "
+            f"bp closed, and the product measures {observed} bp"
+        ),
+        n_products=1,
+        expected_bp=expected,
+        observed_bp=observed,
+    )
+    return DesignResult(
+        spec=None,
+        diagnostics=tuple(
+            Diagnostic(severity="warning", code="neb_unreachable", message=message)
+            for message in unreachable
+        )
+        + (
+            ()
+            if verification.ok
+            else (
+                Diagnostic(
+                    severity="error",
+                    code=f"assembly_{verification.verdict}",
+                    message=verification.message,
+                    variant_id=name,
+                ),
+            )
+        ),
+        primers=tuple(primers),
+        pcrs=tuple(pcrs),
+        variants=(
+            VariantPlan(
+                number=1,
+                id=name,
+                # No positions to choose at and no part amplified from the
+                # library: the two fragments ARE the parts, and the vector is
+                # neither amplified nor synthesised.
+                choices=(),
+                fragment_ids=tuple(reaction.part_id for reaction in reactions),
+                length_bp=observed,
+                verification=verification,
+                construct=cassette.product,
+            ),
+        ),
+    )
+
+
 def _user_primer_rows(cassette: UserCassette) -> list:
     """One cassette's four oligos as order-sheet rows.
 
@@ -2029,8 +2274,9 @@ def user_cassettes_for(
     -------
     plans : tuple of DeletionPlan
         One per guide, in gene order then guide order, each with its
-        :class:`UserCassette` already in ``result``, its gene's repair and its
-        gene's checking pair.
+        :class:`UserCassette` in ``cassette`` and the ``DesignResult``
+        :func:`_user_result` measured on it in ``result``, its gene's repair
+        and its gene's checking pair.
     notes : tuple of str
         As :func:`deletion_specs` returns them, plus what this route honours
         differently from the planned one.
@@ -2140,14 +2386,19 @@ def user_cassettes_for(
     for guide in guides:
         seen[guide.locus_tag] = seen.get(guide.locus_tag, 0) + 1
         number = seen[guide.locus_tag]
+        cassette = _user_cassette(guide, number, plasmid_id, nicked, template)
         plans.append(
             DeletionPlan(
                 locus_tag=guide.locus_tag,
                 guide=guide,
                 repair=repair_by_tag.get(guide.locus_tag),
                 checking=check_by_tag.get(guide.locus_tag),
-                result=_user_cassette(
-                    guide, number, plasmid_id, nicked, template
+                cassette=cassette,
+                result=_user_result(
+                    cassette,
+                    nicked,
+                    name=f"{guide.locus_tag}_{number}",
+                    offline=offline,
                 ),
             )
         )
@@ -2160,6 +2411,14 @@ def user_cassettes_for(
             "the overhangs Nt.BbvCI leaves, so its three junctions are the "
             "enzyme's and carry no primer-design diagnostics: nothing was "
             "tuned, scored or searched for a footprint",
+            # Said here because it is a property of the ANSWER rather than of
+            # the design: somebody comparing a hairpin in this run against one
+            # they computed themselves needs to know which molecule it was
+            # measured on. See `_user_result` for the measurement.
+            "primer3 reads a uracil as an unknown base, so the structure "
+            "numbers were measured with each U written as the T that "
+            "2'-deoxyuridine is an analogue of; the ordered sequences carry "
+            "the uracil",
         )
     return tuple(plans), notes
 
@@ -2243,8 +2502,11 @@ def deletion_primer_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
     A ``gd-user`` run prints four oligos a guide rather than ten, and the two
     that face the vector are the same two in every design, so its sheet is two
     universal rows over a pair per guide. It carries no Tm, no fold and no
-    footprint columns, because none of its primers was designed: see
-    :class:`UserCassette`.
+    footprint columns: this is the sheet an ORDER is placed from, and what a
+    reaction is set up from is the design's own, where :func:`_user_result`
+    measures all three. None of these primers was designed -- see
+    :class:`UserCassette` -- so the columns a design sweep fills are absent
+    there too.
     """
     from teemi.design.combinatorial.report import primer_dataframe
 
@@ -2257,8 +2519,8 @@ def deletion_primer_dataframe(plans: Sequence[DeletionPlan]) -> pd.DataFrame:
         label = f"{item.locus_tag} guide {seen[item.locus_tag]}"
         if item.result is None:
             continue
-        if isinstance(item.result, UserCassette):
-            records = _user_primer_rows(item.result)
+        if item.cassette is not None:
+            records = _user_primer_rows(item.cassette)
         else:
             records = primer_dataframe(item.result).to_dict("records")
         for row in records:
