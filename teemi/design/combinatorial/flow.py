@@ -2121,6 +2121,13 @@ def _user_result(cassette: UserCassette, nicked, *, name: str, offline: bool):
                     # No `Objective`, so no price per base. The row's cost is
                     # the absence of one rather than zero DKK, which is why
                     # `build_summary` prints the bases and not the figure.
+                    #
+                    # The field is a `float`, so 0.0 is the only absence it can
+                    # hold, and it is not absent everywhere: `primers.csv` and
+                    # `analysis.csv` both carry a `price` column, so a reader of
+                    # those two sheets is told four oligos cost nothing. What a
+                    # user sees instead is ANNEAL's, which reprices every row
+                    # from its own ladder before the sheet is drawn.
                     price=0.0,
                     number=len(primers) + 1,
                     uses=(primer.name,),

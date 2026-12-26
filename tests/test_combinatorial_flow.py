@@ -2470,6 +2470,31 @@ def test_the_cloned_result_measures_its_oligos_and_searches_for_nothing():
     )
     assert fwd.structures != oligo_structures(USER_VECTOR_FWD, CONDITIONS)
 
+    # THE ROW AND THE REACTION HAVE TO AGREE ABOUT THE SAME OLIGO. Both the
+    # primer's `anneal_ta` and the percentage folded at it are read at the
+    # temperature `worklist_by_ta.csv` sends to the block, so a row scored at
+    # its own Tm instead would put two different answers for one tube in two
+    # files of the same build folder, and neither would be wrong on its face.
+    for pcr in result.pcrs:
+        pair = (by_id[pcr.forward_id], by_id[pcr.reverse_id])
+        ta = pcr.temperatures.ta_from_footprints.celsius
+        assert [primer.anneal_ta for primer in pair] == [ta, ta]
+
+        # Both of these are the WORSE of the pair, which is what their names
+        # promise and what makes a flag read as the reaction rather than as one
+        # of its two tubes. Stated as a bound and a membership, because `min`
+        # and `max` here would only be the code again.
+        dgs = [primer.structures.homodimer_dg for primer in pair]
+        assert pcr.homodimer_dg_worst in dgs
+        assert all(pcr.homodimer_dg_worst <= dg for dg in dgs)
+        folded = [primer.structures.folded_at(ta) for primer in pair]
+        assert pcr.hairpin_folded_at_ta in folded
+        assert all(pcr.hairpin_folded_at_ta >= each for each in folded)
+
+    # Four oligos, four labels. A label is how the order sheet and both plate
+    # workbooks name a tube, so two rows sharing one is four wells called p001.
+    assert len({primer.label for primer in result.primers}) == 4
+
     # Nothing was searched, tuned or scored, and the emptiness says so.
     assert (result.spec, result.footprints, result.junctions) == (None, (), ())
     assert result.ordered == result.diagnostics == ()
