@@ -13,7 +13,14 @@
 
 """ Easy to use benchling functions to fetch sequences and objects"""
 import os
-from benchlingapi import Session
+
+try:
+    from benchlingapi import Session
+except ImportError as exc:
+    raise ImportError(
+        "teemi's Benchling helpers need the optional benchling extra: "
+        "pip install 'teemi[benchling]'"
+    ) from exc
 import pandas as pd
 import datetime
 import Bio.Seq

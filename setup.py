@@ -26,6 +26,13 @@ extra_requirements = {
         "pytest-cov>=7.1.0",
     ],
     "docs": ["sphinx", "pydata-sphinx-theme", "myst-parser"],
+    # Only needed for teemi.legacy.lims.benchling_api; benchlingapi is
+    # unmaintained, so it is not installed unless asked for.
+    "benchling": [
+        "benchlingapi>=2.1.12",
+        "python-dotenv>=1.2.2",
+        "setuptools>=83; python_version >= '3.12'",
+    ],
     # teemi.learn.auto_ml drives H2O, which pulls in a JVM-backed server;
     # it is only needed for the LEARN notebooks.
     "learn": ["h2o>=3.38"],

@@ -23,9 +23,7 @@ pandas>=2.3.3
 numpy>=2.2.6
 biopython>=1.87
 dnachisel>=3.2.16
-benchlingapi>=2.1.12
 openpyxl>=3.1.0
-python-dotenv>=1.2.2
 requests>=2.32.0
 matplotlib>=3.10.9
 seaborn>=0.13.2
@@ -35,6 +33,10 @@ scipy>=1.13
 pydantic>=2.14.1
 primer3-py>=2.3.1
 
+# The `benchling` extra, which pyproject does NOT install by default.  It is
+# listed here because tox runs the Benchling tests too.
+benchlingapi>=2.1.12
+python-dotenv>=1.2.2
 # benchlingapi 2.1.12 (its latest release) imports distutils, which was
 # removed in Python 3.12; setuptools still ships a drop-in copy.
 setuptools>=83; python_version >= "3.12"

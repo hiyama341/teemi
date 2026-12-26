@@ -1,6 +1,19 @@
 History
 -------
 
+Unreleased
+~~~~~~~~~~
+
+- ``benchlingapi`` and ``python-dotenv`` are no longer installed with teemi.
+  They are only used by ``teemi.legacy.lims.benchling_api`` and
+  ``benchlingapi`` is unmaintained, so they moved to an optional extra:
+  ``pip install 'teemi[benchling]'``. Importing the Benchling helpers without
+  it raises an ``ImportError`` that says so.
+- ``retrieve_sequences_from_PDB`` fetches from UniProt over HTTPS
+  (``rest.uniprot.org``) with a 30 s timeout, instead of plain HTTP with none,
+  and raises on an HTTP error instead of parsing the error page.
+- ``uv.lock`` picks up security fixes in certifi, setuptools and soupsieve.
+
 1.4.1 (2026-12-22)
 ~~~~~~~~~~~~~~~~~~
 
