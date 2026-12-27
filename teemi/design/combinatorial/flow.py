@@ -273,10 +273,11 @@ USER_SPACER_FOOTPRINT = "GTTTTAGAGCTAGAAATAGCAAGTTAAA"
 #: no longer needed once the sequence resolves -- and never guess one: a plasmid
 #: absent from here is refused by name and without an Addgene id.
 ADDGENE_BY_PLASMID = {
-    "pFC330": "87842",
-    "pFC331": "87843",
-    "pFC332": "87845",
-    "pFC333": "87844",
+    # pFC330 to pFC333 were here and are not, because their maps landed in
+    # FLOW's `data/external/fungal/maps/` and an entry for a plasmid whose
+    # sequence is already on disk tells somebody to download a file they have.
+    # `check_addgene_mirror` derives this table from the offerable rows minus
+    # the mapped ones, so it caught the four the day the files arrived.
     "pAC1430": "127981",
     "pAC1748": "127982",
     "pAC1749": "127983",

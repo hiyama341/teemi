@@ -1976,16 +1976,20 @@ def test_a_plasmid_resolves_to_the_two_overhangs_a_user_primer_anneals_to():
 
 
 def test_a_plasmid_with_no_map_is_named_with_where_to_fetch_it():
-    """The refusal this route ships with. Every plasmid the app can offer for
-    `gd-user` is an Addgene deposit nobody has downloaded, so the answer points
-    at a fetchable file rather than at a defect -- and never at another
-    plasmid's backbone."""
+    """The answer points at a fetchable file rather than at a defect, and never
+    at another plasmid's backbone.
+
+    pDIV298 and not pFC332: the four pFC plasmids this route can actually use
+    have maps now, so the one case left is a plasmid named in a document that
+    the app would refuse for its nuclease first. The refusal still has to be
+    right, because `nicked_vector_for` is reachable on its own.
+    """
     with pytest.raises(UnhonouredSetting) as refused:
-        nicked_vector_for("pFC332", library={"pAC573": _user_vector(FLANK)})
+        nicked_vector_for("pDIV298", library={"pAC573": _user_vector(FLANK)})
 
     assert refused.value.setting == "plasmid_id"
-    assert "pFC332" in str(refused.value)
-    assert ADDGENE_BY_PLASMID["pFC332"] in str(refused.value)
+    assert "pDIV298" in str(refused.value)
+    assert ADDGENE_BY_PLASMID["pDIV298"] in str(refused.value)
 
 
 def test_a_plasmid_absent_from_the_addgene_table_is_still_refused_by_name():
