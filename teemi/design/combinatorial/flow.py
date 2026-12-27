@@ -1851,7 +1851,9 @@ def deletion_specs(
     return tuple(plans), notes
 
 
-def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
+def nicked_vector_for(
+    plasmid_id: str, *, library: Mapping[str, str], maps: Optional[Mapping] = None
+) -> Any:
     """``target.plasmid_id`` -> the nicked vector a USER cassette goes into.
 
     The other half of what :func:`deletion_specs` resolves, for the method whose
@@ -1869,13 +1871,21 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
     library : Mapping[str, str]
         ``part_id`` to DNA, as :func:`deletion_specs` takes it, with FLOW's
         plasmid maps merged in.
+    maps : Mapping[str, Dseqrecord], optional
+        ``plasmid_name`` to the deposited map, for the plasmids a caller has one
+        of. SEPARATE FROM ``library`` BECAUSE IT IS A DIFFERENT KIND OF THING: a
+        library value is the DNA of a part, and a map is that DNA plus what is
+        known about it. Where a map is given, its features ride through to the
+        product, which is the deliverable this route exists to produce; where it
+        is not, the bare sequence still designs the same molecule, unannotated.
 
     Returns
     -------
-    Dseq
+    Dseqrecord
         PacI linearised and nicked, carrying the two 9 nt 3' overhangs
         :func:`~teemi.design.cloning.Nt_Bbc_CI` leaves, which are what a USER
-        primer's uracil tail anneals to.
+        primer's uracil tail anneals to, and the deposited map's features when
+        ``maps`` carried them.
 
     Raises
     ------
@@ -1893,7 +1903,8 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
 
     from teemi.design.cloning import Nt_Bbc_CI
 
-    sequence = library.get(plasmid_id)
+    deposited = (maps or {}).get(plasmid_id)
+    sequence = str(deposited.seq) if deposited is not None else library.get(plasmid_id)
     if not sequence:
         addgene = ADDGENE_BY_PLASMID.get(plasmid_id)
         raise UnhonouredSetting(
@@ -1909,7 +1920,9 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
     # The cut and not a count of ``TTAATTAA``: a site straddling the origin of a
     # circular map is a site, and a string search over the written-down sequence
     # misses it.
-    cuts = Dseqrecord(sequence, circular=True).cut(PacI)
+    cuts = Dseqrecord(
+        sequence if deposited is None else deposited, circular=True
+    ).cut(PacI)
     if not cuts:
         raise UnhonouredSetting(
             "plasmid_id",
@@ -1926,7 +1939,7 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
         )
 
     try:
-        return Nt_Bbc_CI(cuts[0])
+        nicked = Nt_Bbc_CI(cuts[0])
     except ValueError as unnickable:
         # PacI linearises plenty that Nt.BbvCI cannot nick, and the plasmid is a
         # field the user picked on a screen -- so the refusal has to name that
@@ -1937,6 +1950,23 @@ def nicked_vector_for(plasmid_id: str, *, library: Mapping[str, str]) -> Any:
             f"{plasmid_id!r} has a PacI site with no Nt.BbvCI linker around it, "
             f"so there is no USER overhang to clone into: {unnickable}",
         ) from unnickable
+
+    # NOTHING IS SHIFTED, AND THAT IS A MEASUREMENT RATHER THAN AN ASSUMPTION.
+    # The nick moves no base: it changes which strand covers each end, and
+    # `str(Dseq)` spans both strands, so the cut record's own coordinates are
+    # already in register on the nicked molecule. Every feature of pAC573 was
+    # checked to extract the same DNA before and after, which is the only check
+    # an off-by-one cannot pass.
+    #
+    # `source` is left behind: it spans the deposited circle, and what this
+    # returns is a linear fragment of it that is about to become a different
+    # plasmid. A feature saying the whole molecule is pAC573 would be the one
+    # annotation here that is false.
+    record = Dseqrecord(nicked)
+    record.features = [
+        feature for feature in cuts[0].features if feature.type != "source"
+    ]
+    return record
 
 
 def _user_cassette(guide: Guide, number: int, plasmid_id: str, nicked, template):
@@ -1982,6 +2012,13 @@ def _user_cassette(guide: Guide, number: int, plasmid_id: str, nicked, template)
     # work from and, when this route was scoped, did not terminate in 120 s on a
     # vector this size.
     product = (Dseqrecord(nicked) + USER_enzyme(up) + USER_enzyme(dw)).looped()
+    # Named, because `01_SUMMARY.txt` calls what goes to `05_constructs/` an
+    # annotated map and pydna's own placeholders are `name`, `description` and
+    # `id`. The description is worded as `plan` words an assembled construct's,
+    # so the two routes' maps read alike; the name says which deposited plasmid
+    # the cassette went into, which is the thing a tube gets labelled with.
+    product.name = product.id = f"{plasmid_id}_{name}"
+    product.description = f"gd-user {guide.locus_tag} guide {number}"
     return UserCassette(plasmid_id=plasmid_id, up=up, dw=dw, product=product)
 
 
@@ -2255,6 +2292,7 @@ def user_cassettes_for(
     document: Union[FlowDocument, Mapping],
     *,
     library: Mapping[str, str],
+    maps: Optional[Mapping] = None,
     genome=None,
     cache_dir=None,
     offline: bool = True,
@@ -2349,13 +2387,20 @@ def user_cassettes_for(
             "architecture and is not declared anywhere",
         )
 
-    nicked = nicked_vector_for(plasmid_id, library=library)
+    nicked = nicked_vector_for(plasmid_id, library=library, maps=maps)
     if USER_TEMPLATE not in library:
         raise UnknownPart(USER_TEMPLATE, f"method {doc.method!r} template")
 
     from pydna.dseqrecord import Dseqrecord
 
-    template = Dseqrecord(library[USER_TEMPLATE], circular=True)
+    # The deposited map where there is one, for the same reason the vector
+    # takes one: pFC334 carries the RGR cassette's own parts, and pydna's `pcr`
+    # keeps the features an amplicon spans, so the gpdA intron, the gRNA
+    # scaffold and the HDV ribozyme reach the product labelled. The bare
+    # sequence amplifies the same two molecules, unlabelled.
+    template = Dseqrecord(
+        (maps or {}).get(USER_TEMPLATE) or library[USER_TEMPLATE], circular=True
+    )
 
     if genome is None and doc.target.route == "gene":
         genome = _genome_of(doc, cache_dir)
@@ -2563,6 +2608,7 @@ def plan_deletion(
     document: Union[FlowDocument, Mapping],
     *,
     library: Mapping[str, str],
+    maps: Optional[Mapping] = None,
     genome=None,
     cache_dir=None,
     policy: Optional[Mapping] = None,
@@ -2593,6 +2639,7 @@ def plan_deletion(
         return user_cassettes_for(
             doc,
             library=library,
+            maps=maps,
             genome=genome,
             cache_dir=cache_dir,
             offline=plan_kwargs.get("offline", True),

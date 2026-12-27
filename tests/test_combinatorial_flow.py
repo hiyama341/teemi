@@ -1964,11 +1964,15 @@ def test_a_plasmid_resolves_to_the_two_overhangs_a_user_primer_anneals_to():
     from two sources."""
     nicked = nicked_vector_for("pAC573", library={"pAC573": _user_vector(FLANK)})
 
-    assert nicked.ovhg == 9
-    assert nicked.watson[-9:] == "GGGTTTAAT"
-    assert nicked.crick[-9:] == "GGTCTTAAT"
-    assert nicked.three_prime_end() == ("3'", "gggtttaat")
-    assert nicked.five_prime_end() == ("3'", "ggtcttaat")
+    # `.seq` because the vector comes back as a record now, so that a deposited
+    # map's features can ride into the product. Same molecule, read one level in.
+    assert nicked.seq.ovhg == 9
+    assert nicked.seq.watson[-9:] == "GGGTTTAAT"
+    assert nicked.seq.crick[-9:] == "GGTCTTAAT"
+    assert nicked.seq.three_prime_end() == ("3'", "gggtttaat")
+    assert nicked.seq.five_prime_end() == ("3'", "ggtcttaat")
+    # Nothing was given to annotate it with, so it carries nothing.
+    assert nicked.features == []
 
 
 def test_a_plasmid_with_no_map_is_named_with_where_to_fetch_it():
@@ -2095,6 +2099,96 @@ def _user_template() -> str:
 
 def _user_library() -> dict:
     return {"pAC573": _user_vector(FLANK), USER_TEMPLATE: _user_template()}
+
+
+def _annotated(sequence: str, label: str, span: str, kind: str):
+    """The same DNA with one named feature laid over `span`.
+
+    Positioned by finding the subsequence rather than by writing coordinates
+    down, so the fixture cannot drift out of register with its own sequence.
+    """
+    from Bio.SeqFeature import SeqFeature, SimpleLocation
+    from pydna.dseqrecord import Dseqrecord
+
+    start = sequence.index(span)
+    record = Dseqrecord(sequence, circular=True)
+    record.features = [
+        SeqFeature(
+            SimpleLocation(start, start + len(span)),
+            type=kind,
+            qualifiers={"label": [label]},
+        )
+    ]
+    return record
+
+
+def _user_maps() -> dict:
+    """`_user_library()` as deposited maps, each carrying one named feature.
+
+    The vector's sits in the CDS, well away from the linker the cassette goes
+    in at. The template's is laid over a primer FOOTPRINT, which is inside that
+    primer's own amplicon by definition, so it has to ride in on the product.
+    """
+    return {
+        "pAC573": _annotated(_user_vector(FLANK), "backbone marker", CDS[:60], "gene"),
+        USER_TEMPLATE: _annotated(
+            _user_template(), "gRNA scaffold", USER_SPACER_FOOTPRINT, "misc_RNA"
+        ),
+    }
+
+
+def test_the_cloned_plasmid_carries_the_annotation_of_what_it_was_made_from():
+    """The deliverable of this route is a finished map, so the features have to
+    survive the nick, the ligation and the closing.
+
+    EVERY FEATURE IS CHECKED BY THE DNA IT EXTRACTS, not by its coordinates. A
+    feature that has been shifted keeps its length and its name and points at
+    the wrong bases, which no count of features and no comparison of labels
+    would catch -- and a map that labels the wrong bases is worse than one that
+    labels none, because it reads as knowledge.
+
+    Nothing is shifted in fact: the nick moves no base, it changes which strand
+    covers each end, so the cut record's coordinates are already in register.
+    This is the test that says so.
+    """
+    maps = _user_maps()
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        maps=maps,
+        genome=_genome(("T_0001", CDS)),
+    )
+    product = plans[0].cassette.product
+
+    def dna(record, label):
+        for feature in record.features:
+            if feature.qualifiers.get("label") == [label]:
+                return str(feature.extract(record).seq).upper()
+        return None
+
+    # The backbone's, from the plasmid the user picked, and the cassette's, off
+    # the template the two amplicons came from.
+    assert dna(product, "backbone marker") == dna(maps["pAC573"], "backbone marker")
+    assert dna(product, "gRNA scaffold") == dna(maps[USER_TEMPLATE], "gRNA scaffold")
+
+    # `source` is the one annotation that would be false here: it spans the
+    # deposited circle, and this is a different plasmid.
+    assert "source" not in {feature.type for feature in product.features}
+
+    # Named, because the summary page calls this an annotated map and pydna's
+    # own placeholders are `name`, `description` and `id`.
+    assert product.name == product.id == "pAC573_T_0001_1"
+    assert product.description == "gd-user T_0001 guide 1"
+
+    # A library with no map still designs the same molecule, unannotated: the
+    # map is what is known about the DNA, not the DNA.
+    bare, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        genome=_genome(("T_0001", CDS)),
+    )
+    assert str(bare[0].cassette.product.seq) == str(product.seq)
+    assert dna(bare[0].cassette.product, "backbone marker") is None
 
 
 def _user(**target) -> dict:
