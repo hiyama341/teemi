@@ -1978,6 +1978,7 @@ def _user_cassette(guide: Guide, number: int, plasmid_id: str, nicked, template)
     this.
     """
     from pydna.amplify import pcr
+    from pydna.assembly2 import Assembly, sticky_end_sub_strings
     from pydna.dseqrecord import Dseqrecord
     from pydna.primer import Primer
 
@@ -2004,15 +2005,53 @@ def _user_cassette(guide: Guide, number: int, plasmid_id: str, nicked, template)
         template,
     )
 
-    # THE VERIFICATION IS THE LIGATION. Three defined overhangs -- 9 nt at each
-    # vector end and the 8 nt inside the ribozyme between the amplicons -- so
-    # pydna refuses the join outright when any of them is wrong, which is a
-    # better answer than a score. `looped` is the third: it raises rather than
-    # handing back an open molecule, so a cassette that exists is one that
-    # closed. Not the homology graph search, which has no defined overhang to
-    # work from and, when this route was scoped, did not terminate in 120 s on a
-    # vector this size.
-    product = (Dseqrecord(nicked) + USER_enzyme(up) + USER_enzyme(dw)).looped()
+    # NAMED BEFORE THEY ARE JOINED, because pydna labels each row of the
+    # assembly figure with the fragment's `name`, and `simulate` names its
+    # amplicons after their part for the same reason. These are the words the
+    # primer and PCR tables already use for the same three pieces.
+    vector = Dseqrecord(nicked)
+    vector.name = plasmid_id[:16]
+    upstream = USER_enzyme(up)
+    upstream.name = "PgpdA side"
+    downstream = USER_enzyme(dw)
+    downstream.name = "sgRNA side"
+
+    # THE VERIFICATION IS THE LIGATION, and pydna's own assembler is what
+    # performs it. Three defined overhangs -- 9 nt at each vector end and the
+    # 8 nt inside the ribozyme between the amplicons -- so `sticky_end_sub_strings`
+    # joins a pair only where the single strands are complementary over their
+    # whole length, which is a better answer than a score.
+    #
+    # `sticky_end_sub_strings` AND NOT THE HOMOLOGY SEARCH. `common_sub_strings`,
+    # which `simulate` uses for `gd-invivo`, looks for a shared stretch anywhere
+    # in either molecule and, when this route was scoped, did not terminate in
+    # 120 s on a vector this size. The sticky-end algorithm compares the two
+    # overhangs and nothing else, so it costs 31 ms here. `limit=False` is what
+    # makes it refuse a partial annealing, and `use_all_fragments` is what makes
+    # a path that leaves a fragment out not a product.
+    #
+    # IT IS ALSO WHAT GIVES THE CONSTRUCT A FIGURE. `Dseqrecord.figure` reads
+    # off `source`, which an `Assembly` sets and the `+` operator does not, so
+    # going through the assembler is what puts a real figure in the response and
+    # an `assemblies.txt` in the bundle rather than a dump of the sequence.
+    products = Assembly(
+        [vector, upstream, downstream],
+        algorithm=sticky_end_sub_strings,
+        limit=False,
+        use_all_fragments=True,
+    ).assemble_circular()
+    if len(products) != 1:
+        # Reachable: `nicked_vector_for` proves a plasmid cuts once and nicks,
+        # not that the two overhangs it leaves are the pair CSN389 and CSN390
+        # were made for, so a plasmid carrying the linker the other way round
+        # gets this far and ligates to nothing.
+        raise UnhonouredSetting(
+            "plasmid_id",
+            f"{plasmid_id!r} nicks, but its overhangs and the uracil tails of "
+            f"the four primers give {len(products)} circular products instead "
+            f"of one, so there is no cassette to build",
+        )
+    product = products[0]
     # Named, because `01_SUMMARY.txt` calls what goes to `05_constructs/` an
     # annotated map and pydna's own placeholders are `name`, `description` and
     # `id`. The description is worded as `plan` words an assembled construct's,

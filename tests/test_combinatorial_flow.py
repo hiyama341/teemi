@@ -2141,6 +2141,76 @@ def _user_maps() -> dict:
     }
 
 
+def test_the_three_fragments_ligate_only_on_complementary_sticky_ends():
+    """What makes this a ligation rather than three pieces pushed together.
+
+    THE JOINS ARE MEASURED IN PYDNA'S OWN TERMS, because pydna's assembler is
+    what performs them: `sum_is_sticky` is the function `sticky_end_sub_strings`
+    asks, so asking it directly is asking the assembler whether it will join a
+    pair, and over what length.
+
+    Three joins, 9 nt at each vector end from the nick and 8 nt between the
+    amplicons from inside the hammerhead, every one a 3' overhang -- uracil
+    excision takes the 5' tail off the top strand and leaves the bottom strand
+    standing, which is the other hand from a restriction overhang.
+
+    THE ORDER MATTERS AND IS PART OF THE CLAIM. `sum_is_sticky` reads one
+    molecule's 3' end against the next one's 5' end, so a pair that ligates in
+    one direction gives 0 in the other; a cassette that assembled either way
+    round would be one whose overhangs are palindromic, and these are not.
+    """
+    from pydna.assembly2 import sticky_end_sub_strings, sum_is_sticky
+    from pydna.dseqrecord import Dseqrecord
+
+    from teemi.design.cloning import USER_enzyme
+
+    maps = _user_maps()
+    plans, _ = plan_deletion(
+        _user(genes=[{"locus_tag": "T_0001", "sgrna_count": 1}]),
+        library=_user_library(),
+        maps=maps,
+        genome=_genome(("T_0001", CDS)),
+    )
+    cassette = plans[0].cassette
+    vector = Dseqrecord(
+        nicked_vector_for(cassette.plasmid_id, library=_user_library(), maps=maps)
+    )
+    upstream = USER_enzyme(cassette.up)
+    downstream = USER_enzyme(cassette.dw)
+
+    # Every end single-stranded on the 3' side, and nothing blunt.
+    for fragment in (vector, upstream, downstream):
+        assert fragment.seq.five_prime_end()[0] == "3'"
+        assert fragment.seq.three_prime_end()[0] == "3'"
+
+    joins = ((vector, upstream, 9), (upstream, downstream, 8), (downstream, vector, 9))
+    for first, second, overhang in joins:
+        assert (
+            sum_is_sticky(
+                first.seq.three_prime_end(), second.seq.five_prime_end(), False
+            )
+            == overhang
+        )
+        # One join and one length, which is what the assembler acts on; the
+        # offset it also returns is only where that length sits.
+        overlaps = sticky_end_sub_strings(first, second, False)
+        assert [length for _, _, length in overlaps] == [overhang]
+        # The other way round is not a join at all.
+        assert (
+            sum_is_sticky(
+                second.seq.three_prime_end(), first.seq.five_prime_end(), False
+            )
+            == 0
+        )
+        assert sticky_end_sub_strings(second, first, False) == []
+
+    # And the overhangs are the ones the four primers were ordered with, so a
+    # plasmid swap that changed them would fail here and not only downstream.
+    assert vector.seq.three_prime_end()[1].upper() == USER_VECTOR_FWD[:9].replace(
+        "U", "T"
+    )
+
+
 def test_the_cloned_plasmid_carries_the_annotation_of_what_it_was_made_from():
     """The deliverable of this route is a finished map, so the features have to
     survive the nick, the ligation and the closing.
@@ -2671,13 +2741,25 @@ def test_a_cloned_build_writes_the_whole_folder_and_promises_no_spec(tmp_path):
     worklist = (folder / BUNDLE_PATHS["pcrs"] / "worklist_by_ta.csv").read_text()
     assert worklist.count("\n") == 3
     assert "primer specific" not in worklist
-    # NO ASSEMBLY FIGURE, because there was no assembly: pydna reads the figure
-    # off the source that made the record and a ligation leaves none, so the
-    # file is absent and the map does not name it.
+    # AN ASSEMBLY FIGURE, because the ligation goes through pydna's assembler:
+    # `Dseqrecord.figure` reads off the `source` an `Assembly` sets, so the file
+    # is written and the layout names it, as it does for `gd-invivo`.
     assert [
         path.name for path in sorted((folder / BUNDLE_PATHS["constructs"]).iterdir())
-    ] == ["00_all_constructs.gb", "c001_T_0001_1.gb", "constructs.csv"]
-    assert "assemblies.txt" not in (folder / BUNDLE_PATHS["layout"]).read_text()
+    ] == [
+        "00_all_constructs.gb",
+        "assemblies.txt",
+        "c001_T_0001_1.gb",
+        "constructs.csv",
+    ]
+    assert "assemblies.txt" in (folder / BUNDLE_PATHS["layout"]).read_text()
+    # AND IT IS A FIGURE RATHER THAN THE SEQUENCE. The fallback `figure` prints
+    # the whole molecule, so the three fragment names and the two overhang
+    # lengths between them are what say an assembler wrote this.
+    figure = (folder / BUNDLE_PATHS["constructs"] / "assemblies.txt").read_text()
+    assert "937 bp  circular" in figure
+    assert "PgpdA side" in figure and "sgRNA side" in figure
+    assert len(figure) < 937, "a figure, not a dump of the sequence"
     # The construct table is NOT empty beside the map it describes: the four
     # columns that are the variant's own survive without a spec to head the
     # per-position ones.
