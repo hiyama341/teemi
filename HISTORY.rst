@@ -1,6 +1,72 @@
 History
 -------
 
+1.5.0 (2026-12-30)
+~~~~~~~~~~~~~~~~~~
+
+- ``plan_deletion`` now designs the ``gd-user`` method beside ``gd-invivo``: a
+  gene deletion cloned by uracil excision, the way Nodvig 2015 does it. Each
+  guide becomes one plasmid rather than one assembly -- a PacI linearised,
+  Nt.BbvCI nicked recipient out of pFC330 to pFC333, and two amplicons off
+  pFC334 whose uracil tails anneal to the overhangs the nick leaves. Four
+  oligos per design, two of them the universal CSN389 and CSN390 and two
+  carrying the guide. ``DeletionPlan`` gained a ``cassette`` field, appended
+  last so positional construction of the six older fields is untouched.
+- THE RGR CASSETTE IS COMPUTED PER GUIDE AND CANNOT BE A PART. Six bases of the
+  hammerhead ribozyme are the reverse complement of the guide's own first six,
+  so the ribozyme that cleaves at a guide's 5' end is a different molecule for
+  every guide; no fixed part list can express it, which is why this route
+  builds the element rather than looking one up. The two amplicons overlap by
+  ``AGTAAGCT``, eight bases inside the hammerhead, which is where the paper
+  splits them.
+- ``nicked_vector_for`` resolves a plasmid id to the vector a USER cassette
+  goes into, taking the deposited map where the caller has one and the bare
+  sequence otherwise. Given a map it hands back an annotated ``Dseqrecord``, so
+  the finished plasmid carries the recipient's own features and not only the
+  cassette's: the nick moves no base, it changes which strand covers each end,
+  so the cut record's coordinates are already in register and nothing is
+  shifted. ``source`` is dropped, since it spans the deposited circle and the
+  product is no longer that circle.
+- A PLASMID WITH NO SEQUENCE IS REFUSED BY NAMING THE DEPOSIT TO FETCH.
+  ``ADDGENE_BY_PLASMID`` is what the refusal reads, because an id a reader can
+  act on is a better answer than a defect, and no id is invented for a plasmid
+  the table does not carry.
+- The three fragments are ligated by ``pydna.assembly2.Assembly`` with
+  ``algorithm=sticky_end_sub_strings``, not concatenated with ``+``. Both give
+  the same molecule; only the assembler records itself as the record's
+  ``source``, which is what ``Dseqrecord.figure`` reads, so going through it is
+  what puts a figure of the three pieces in the build folder instead of a dump
+  of the whole sequence. ``limit=False`` refuses a partial annealing and
+  ``use_all_fragments=True`` refuses a path that leaves a fragment out. The
+  homology search ``gd-invivo`` uses is still no good here -- it looks for a
+  shared stretch anywhere in either molecule and does not terminate in 120 s on
+  a 15 kb vector -- but that is the algorithm and not the class: comparing the
+  two overhangs costs 31 ms.
+- ``Nt_Bbc_CI`` now CHECKS the seven bases it strips, where it checked six.
+  Checking six and stripping seven accepted a linker one base off in either
+  half and nicked it anyway: ``TAAACC`` and ``TTTAAT`` both still hold on
+  ``GCTGAAGGTTTAATTAAGACCTCAGC``, and the vector came back carrying
+  ``AGGTTTAAT`` where the ordered primers carry ``GGGTTTAAT``. The bases that
+  are verified and the bases that are stripped are now the same bases, and
+  crick's 5' end is the far end of the molecule, so the two released 7-mers pin
+  both ends of the linker.
+- ``USER_enzyme`` RAISES for a primer carrying no uracil, naming the primer.
+  ``str.find`` answers -1 for one without, which sliced from index 0 and handed
+  back the amplicon undigested, blunt and unflagged -- a wrong molecule that
+  reads as a right one, since nothing downstream can tell a blunt end that was
+  meant to be blunt from one that lost its overhang there.
+- A spacer this cassette cannot carry is refused on the field that chose it. The
+  scaffold is SpCas9's, so a Cas12a or MAD7 document is refused on ``nuclease``,
+  and a guide whose own length or PAM belongs to another enzyme is refused on the
+  guide rather than quietly assembled -- including one arriving through
+  ``diversify``, which the nuclease field cannot see.
+- The route returns a ``DesignResult``, the same class ``plan`` returns, with
+  the fields nothing searched or scored left empty: four ``PrimerRecord``s, two
+  ``PcrRecord``s and one ``VariantPlan`` carrying the closed plasmid, and no
+  spec, footprints, junctions or ordered parts. A cloned plasmid that cannot be
+  put on a wire or into a build folder is a design nobody can order, so it is
+  handed back in the shape every consumer already reads.
+
 1.4.1 (2026-12-22)
 ~~~~~~~~~~~~~~~~~~
 
